@@ -282,10 +282,11 @@ jobs:
       - name: Build the Linux addons
         run: packages/native/scripts/linux-dev.sh build
 
+      # The software Vulkan driver compiles its shaders in the first test that draws, which can take over 5 seconds.
       - name: Text and image decoding
         run: |
           cd packages/native
-          bun test --isolate ./test/text.test.ts ./test/text-*.property.test.ts ./test/native-text-core.test.ts ./test/word-placement.property.test.ts \
+          bun test --isolate --timeout 30000 ./test/text.test.ts ./test/text-*.property.test.ts ./test/native-text-core.test.ts ./test/word-placement.property.test.ts \
             ./test/t9-cross-host-differential.test.ts ./test/glyph-host.property.test.ts ./test/atlas.test.ts ./test/images.test.ts
 
       - name: Open a window in Weston
