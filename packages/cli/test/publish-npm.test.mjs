@@ -91,3 +91,14 @@ test("GS-11: a change of any crate or shader in the macOS addons asks for new on
   expect(shaders.length).toBeGreaterThan(1)
   expect(shaders.filter(name => !covered(`packages/ui/src/${name}`))).toEqual([])
 })
+
+test("GS-11: CI keeps the macOS addons of every processor under the names that a release looks for", () => {
+  const read = path => readFileSync(join(packages, "..", path), "utf8")
+  const targets = Object.keys(JSON.parse(read("packages/native/prebuilt-platforms.json"))).filter(target => target.startsWith("darwin-"))
+  const [ci, release] = ["ci.yml", "release-native.yml"].map(name => read(`.github/workflows/${name}`))
+  for (const target of targets) {
+    expect(ci).toContain(`--target ${target} `)
+    expect(ci).toContain(`          name: native-${target}\n          path: dist/native-${target}/\n`)
+  }
+  expect(release).toContain(`target: [${targets.join(", ")}]`)
+})

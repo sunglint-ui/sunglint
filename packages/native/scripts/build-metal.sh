@@ -9,6 +9,12 @@ if [ "$(uname -s)" != Darwin ]; then
   exit 1
 fi
 
+# Set CARGO_BUILD_TARGET to build for the other processor, e.g. x86_64-apple-darwin on Apple silicon.
+target="${CARGO_BUILD_TARGET:-}"
+unset CARGO_BUILD_TARGET
+host=$(rustc -vV | awk '/^host:/ {print $2}')
+[ -n "$target" ] || target=$host
+
 js="${SUNGLINT_JS_RUNTIME:-$(command -v bun || command -v node)}"
 manifest="${1:-}"
 if [ -n "$manifest" ] && [ "${manifest#/}" = "$manifest" ]; then
@@ -31,17 +37,18 @@ fi
 root_manifest=$(cd ../.. && pwd)/Cargo.toml
 SUNGLINT_HAL_SHADERS="$scratch_dir" \
   CARGO_TARGET_DIR="$build_dir/rust-target" \
-  cargo rustc --locked --manifest-path "$root_manifest" --package sunglint-hal --release --lib -- \
+  cargo rustc --locked --manifest-path "$root_manifest" --package sunglint-hal --release --target "$target" --lib -- \
   -C strip=none -C link-arg=-Wl,-S -C "link-arg=-Wl,-install_name,@loader_path/metal.node"
-cp "$build_dir/rust-target/release/libsunglint_hal.dylib" "$scratch_dir/metal.node"
+cp "$build_dir/rust-target/$target/release/libsunglint_hal.dylib" "$scratch_dir/metal.node"
 
 MACOSX_DEPLOYMENT_TARGET=14.0 \
   CARGO_TARGET_DIR="$build_dir/rust-target" \
-  cargo rustc --locked --manifest-path "$root_manifest" --release --package sunglint-macos -- \
+  cargo rustc --locked --manifest-path "$root_manifest" --release --target "$target" --package sunglint-macos -- \
   -C strip=none -C link-arg=-Wl,-S -C "link-arg=-Wl,-install_name,@loader_path/macos.node"
-cp "$build_dir/rust-target/release/libsunglint_macos.dylib" "$scratch_dir/macos.node"
+cp "$build_dir/rust-target/$target/release/libsunglint_macos.dylib" "$scratch_dir/macos.node"
 
-"$js" -e '
+# Only addons for this processor load here.
+[ "$target" != "$host" ] || "$js" -e '
   const { resolve } = require("node:path")
   for (const [file, method] of [["metal.node", "createOffscreen"], ["macos.node", "initApp"]]) {
     const path = resolve(process.argv[1], file)

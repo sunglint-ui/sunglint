@@ -203,13 +203,28 @@ jobs:
           SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
         run: |
           bun ./scripts/build-packages.ts --stage dist/publish
+          CARGO_BUILD_TARGET=x86_64-apple-darwin SUNGLINT_NATIVE_OUTPUT=dist/x64 bun --filter @sunglint/native build:metal
           bun --filter @sunglint/native build:metal
-          bun ./scripts/package-native-addons.ts --target darwin-arm64 --input packages/native/dist --out dist/native-release
+          bun ./scripts/package-native-addons.ts --target darwin-x64 --input packages/native/dist/x64 --out dist/native-darwin-x64
+          bun ./scripts/package-native-addons.ts --target darwin-arm64 --input packages/native/dist --out dist/native-darwin-arm64
 
       - name: Run the documented ship commands
         run: |
           node scripts/smoke-getting-started.mjs ship-desktop \
-            --stage dist/publish --native dist/native-release/npm/darwin-arm64
+            --stage dist/publish --native dist/native-darwin-arm64/npm/darwin-arm64
+
+      # Later runs and releases use these files until a source of them changes. See scripts/macos-addons.mjs.
+      - name: Keep the arm64 addons
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-darwin-arm64
+          path: dist/native-darwin-arm64/
+
+      - name: Keep the x64 addons
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-darwin-x64
+          path: dist/native-darwin-x64/
 
   native-windows:
     name: "2 · Native Check (Windows x64 & arm64)"
