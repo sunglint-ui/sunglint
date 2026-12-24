@@ -101,23 +101,7 @@ function rewriteDeps(
   return out
 }
 
-function rewriteOptionalDeps(
-  deps: Record<string, string> | undefined,
-  releaseVersion?: string,
-): Record<string, string> | undefined {
-  if (!deps) return undefined
-  if (!releaseVersion) return deps
-  const out: Record<string, string> = {}
-  for (const [name, spec] of Object.entries(deps)) {
-    out[name] = name.startsWith("@sunglint/native-") ? releaseVersion : spec
-  }
-  return out
-}
-
-async function buildAll(stageDir?: string, releaseVersion?: string) {
-  if (releaseVersion && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(releaseVersion)) {
-    throw new Error(`Invalid release semver version "${releaseVersion}".`)
-  }
+async function buildAll(stageDir?: string) {
   const rawCssPlugin = {
     name: "sunglint-raw-css",
     setup(build: {
@@ -157,7 +141,7 @@ async function buildAll(stageDir?: string, releaseVersion?: string) {
     if (manifest.private) {
       throw new Error(`Expected ${manifest.name} to have "private": false for publishing.`)
     }
-    const version = releaseVersion ?? manifest.version
+    const { version } = manifest
     if (!version) {
       throw new Error(`Expected ${manifest.name} to declare a semver "version".`)
     }
@@ -249,15 +233,13 @@ async function buildAll(stageDir?: string, releaseVersion?: string) {
       if (existsSync(pkgReadme)) cpSync(pkgReadme, join(dest, "README.md"))
       else if (existsSync(join(repoRoot, "README.md"))) cpSync(join(repoRoot, "README.md"), join(dest, "README.md"))
 
-      const stagedVersion = versionByName.get(manifest.name) ?? manifest.version
       const stagedManifest: Record<string, unknown> = {
         ...manifest,
-        version: stagedVersion,
         exports: manifest.publishConfig?.exports ?? manifest.exports,
         dependencies: rewriteDeps(manifest.dependencies, versionByName),
         optionalDependencies: {
           ...rewriteDeps(manifest.optionalDependencies, versionByName),
-          ...(rewriteOptionalDeps(manifest.publishConfig?.optionalDependencies, releaseVersion) ?? {}),
+          ...manifest.publishConfig?.optionalDependencies,
         },
         publishConfig: { access: manifest.publishConfig?.access ?? "public" },
       }
@@ -273,14 +255,10 @@ async function buildAll(stageDir?: string, releaseVersion?: string) {
 
 const args = process.argv.slice(2)
 let stageDir: string | undefined
-let releaseVersion: string | undefined
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--stage") {
     stageDir = args[i + 1] && !args[i + 1].startsWith("-") ? args[++i] : "dist/publish"
-  } else if (args[i] === "--version") {
-    releaseVersion = args[++i]
-    if (!releaseVersion) throw new Error("Specify a semver value after --version.")
   }
 }
 
-await buildAll(stageDir, releaseVersion)
+await buildAll(stageDir)

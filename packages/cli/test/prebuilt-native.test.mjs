@@ -112,7 +112,7 @@ test("scripts/package-native-addons.ts produces npm package directory, tar.gz ar
     writeFileSync(join(inputDir, "vulkan.node"), "fake-vulkan")
 
     const proc = Bun.spawnSync(
-      ["bun", join(repoRoot, "scripts/package-native-addons.ts"), "--target", "win32-x64", "--input", inputDir, "--out", outDir, "--version", "0.1.0"],
+      ["bun", join(repoRoot, "scripts/package-native-addons.ts"), "--target", "win32-x64", "--input", inputDir, "--out", outDir],
       { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
     )
     expect(proc.exitCode).toBe(0)
@@ -133,5 +133,12 @@ test("scripts/package-native-addons.ts produces npm package directory, tar.gz ar
     expect(existsSync(join(outDir, "sunglint-native-win32-x64.tar.gz"))).toBe(true)
     const shaLine = readFileSync(join(outDir, "sunglint-native-win32-x64.tar.gz.sha256"), "utf8")
     expect(shaLine).toMatch(/^[a-f0-9]{64}  sunglint-native-win32-x64\.tar\.gz\n$/)
+
+    // A release packages the finished macOS addons again. Their notices belong to the compiler that built them.
+    const built = join(outDir, "npm/win32-x64")
+    writeFileSync(join(built, "THIRD-PARTY-LICENSES.txt"), "notices of the first build")
+    const again = join(root, "again")
+    expect(Bun.spawnSync(["bun", join(repoRoot, "scripts/package-native-addons.ts"), "--target", "win32-x64", "--input", built, "--out", again], { cwd: repoRoot }).exitCode).toBe(0)
+    for (const file of pkgJson.files) expect(readFileSync(join(again, "npm/win32-x64", file)).equals(readFileSync(join(built, file)))).toBe(true)
   })
 })

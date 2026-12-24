@@ -23,13 +23,11 @@ function parseArgs(argv: string[]) {
   let target = ""
   let inputDir = ""
   let outDir = "dist/native-release"
-  let version = String(nativeManifest.version || "0.1.0")
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === "--target") target = argv[++i] ?? ""
     else if (arg === "--input") inputDir = argv[++i] ?? ""
     else if (arg === "--out") outDir = argv[++i] ?? outDir
-    else if (arg === "--version") version = argv[++i] ?? version
     else throw new Error(`Unknown argument "${arg}".`)
   }
   if (!target || !Object.hasOwn(platforms, target)) {
@@ -38,14 +36,15 @@ function parseArgs(argv: string[]) {
   if (!inputDir) {
     throw new Error("Specify --input <directory containing built .node addons>.")
   }
-  return { target, spec: platforms[target], inputDir: resolve(process.cwd(), inputDir), outDir: resolve(process.cwd(), outDir), version }
+  return { target, spec: platforms[target], inputDir: resolve(process.cwd(), inputDir), outDir: resolve(process.cwd(), outDir) }
 }
 
 function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex")
 }
 
-const { target, spec, inputDir, outDir, version } = parseArgs(process.argv.slice(2))
+const { target, spec, inputDir, outDir } = parseArgs(process.argv.slice(2))
+const { version } = nativeManifest
 
 for (const addon of spec.addons) {
   const src = join(inputDir, addon)
@@ -80,7 +79,9 @@ const buildMetadata = {
 writeFileSync(join(npmDir, "build.json"), JSON.stringify(buildMetadata, null, 2) + "\n")
 writeFileSync(join(archiveStage, "build.json"), JSON.stringify(buildMetadata, null, 2) + "\n")
 
-const notices = thirdPartyLicenses(target)
+// Addons that were packaged before keep their notices, which also name the libraries of the compiler that built them.
+const earlier = join(inputDir, "THIRD-PARTY-LICENSES.txt")
+const notices = existsSync(earlier) ? readFileSync(earlier, "utf8") : thirdPartyLicenses(target)
 for (const directory of [npmDir, archiveStage]) {
   cpSync(join(repoRoot, "LICENSE"), join(directory, "LICENSE"))
   writeFileSync(join(directory, "THIRD-PARTY-LICENSES.txt"), notices)

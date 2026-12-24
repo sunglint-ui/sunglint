@@ -120,10 +120,9 @@ function verifyProduct(app, path) {
   const { product } = GETTING_STARTED_PATHS[path]
   if (!product) return
   const dist = join(app, "dist")
-  const bundle = readdirSync(dist).find(name => name.endsWith(".app"))
-  if (!bundle || !existsSync(join(dist, bundle, "Contents", "MacOS", "my-app"))) {
-    throw new Error(`${path} did not produce a macOS app in ${dist}.`)
-  }
+  const executable = { darwin: "Contents/MacOS/my-app", win32: "my-app.exe" }[process.platform] ?? "my-app"
+  const bundle = readdirSync(dist).find(name => existsSync(join(dist, name, executable)))
+  if (!bundle) throw new Error(`${path} did not produce an app in ${dist}.`)
   console.log(`[smoke] built ${join(dist, bundle)}`)
 }
 

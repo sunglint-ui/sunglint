@@ -1,4 +1,5 @@
 // Waits until CI on main has passed for the commit of a release, and stops the release if it did not.
+import { readFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 
 /** Runs for a pull request do not count: they test another commit, and its author can change them. */
@@ -10,7 +11,9 @@ export function ciVerdict(runs) {
 }
 
 async function main() {
-  const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repository, GITHUB_SHA: sha, GITHUB_TOKEN: token } = process.env
+  const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repository, GITHUB_SHA: sha, GITHUB_TOKEN: token, GITHUB_REF_TYPE: type, GITHUB_REF_NAME: ref } = process.env
+  const { version } = JSON.parse(readFileSync(new URL("../packages/native/package.json", import.meta.url), "utf8"))
+  if (type === "tag" && ref !== `v${version}`) throw new Error(`The packages have version ${version}, so the tag must be v${version}.`)
   const url = `${api}/repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=100`
   const start = Date.now()
   const minutes = () => (Date.now() - start) / 60000

@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 # Pipeline:
-#   1. typecheck
-#   2. unit-tests · website · native-macos · native-windows · native-linux · native-linux-oldest
+#   1. typecheck · macos-addons
+#   2. unit-tests · website · native-macos (only if its sources changed) · native-windows · native-linux · native-linux-oldest
 #   3. packages (needs unit-tests)
 #   4. getting-started-web (needs packages, website)
 jobs:
@@ -121,10 +121,31 @@ jobs:
         working-directory: website
         run: bun test && bun run check && bun run build && bun run verify
 
-  # Everything that needs macOS is in this job, because a macOS machine can take long to get.
+  macos-addons:
+    name: "1 · Look for finished macOS addons"
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Look for a run on main with the same sources
+        id: find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/macos-addons.mjs
+
+  # A macOS machine can take hours to get. So everything that needs one is in this job, and it runs only for new sources.
   native-macos:
     name: "2 · Native Check & Getting Started (macOS)"
-    needs: typecheck
+    needs: [typecheck, macos-addons]
+    if: needs.macos-addons.outputs.run == ''
     runs-on: macos-26
     steps:
       - name: Checkout

@@ -6,10 +6,6 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      version:
-        description: "Release version (defaults to package.json version, e.g. 0.1.0)"
-        required: false
-        default: ""
       publish_npm:
         description: "Publish @sunglint/* and create-sunglint packages to npm (including native-*)"
         type: boolean
@@ -19,6 +15,7 @@ permissions:
   contents: read
 
 # Pipeline: ci -> build-* -> verify-release -> publish-release
+# No job needs macOS, whose machines can take hours to get: a run on main has built the macOS addons.
 jobs:
   ci:
     name: CI has passed for this commit
@@ -60,16 +57,7 @@ jobs:
         run: bun run check
 
       - name: Build and stage @sunglint/* and create-sunglint packages
-        run: |
-          VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          ARGS="--stage dist/publish"
-          if [ -n "$VERSION" ]; then
-            ARGS="$ARGS --version $VERSION"
-          fi
-          bun ./scripts/build-packages.ts $ARGS
+        run: bun ./scripts/build-packages.ts --stage dist/publish
 
       - name: Verify staged tarballs with npm pack --dry-run
         run: |
@@ -84,57 +72,44 @@ jobs:
           name: publish-packages
           path: dist/publish/
 
-  build-macos:
-    name: Build macOS Addons (${{ matrix.target }})
+  package-macos:
+    name: Package macOS Addons (${{ matrix.target }})
     needs: ci
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: darwin-arm64
-            runner: macos-26
-          - target: darwin-x64
-            runner: macos-26-intel
+        target: [darwin-arm64, darwin-x64]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Ensure Xcode Metal Toolchain
-        run: xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-
-      - name: Build macOS Metal + AppKit addons
+      - name: Look for a run on main with the same sources
+        id: find
         env:
-          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
-        run: bun --filter @sunglint/native build:metal
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/macos-addons.mjs --required
+
+      - name: Download the addons of that run
+        uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/macos-addons
+          run-id: ${{ steps.find.outputs.run }}
+          github-token: ${{ github.token }}
 
       - name: Package prebuilt macOS addons
-        run: |
-          VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          ARGS="--target ${{ matrix.target }} --input packages/native/dist --out dist/native-release"
-          if [ -n "$VERSION" ]; then
-            ARGS="$ARGS --version $VERSION"
-          fi
-          bun ./scripts/package-native-addons.ts $ARGS
+        run: bun ./scripts/package-native-addons.ts --target ${{ matrix.target }} --input dist/macos-addons/npm/${{ matrix.target }} --out dist/native-release
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -194,16 +169,7 @@ jobs:
           '
 
       - name: Package prebuilt Windows addons
-        run: |
-          VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          ARGS="--target ${{ matrix.target }} --input dist/win-addons --out dist/native-release"
-          if [ -n "$VERSION" ]; then
-            ARGS="$ARGS --version $VERSION"
-          fi
-          bun ./scripts/package-native-addons.ts $ARGS
+        run: bun ./scripts/package-native-addons.ts --target ${{ matrix.target }} --input dist/win-addons --out dist/native-release
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -258,16 +224,7 @@ jobs:
           bun --filter @sunglint/native build:hal
 
       - name: Package prebuilt Linux addons
-        run: |
-          VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          ARGS="--target ${{ matrix.target }} --input packages/native/dist --out dist/native-release"
-          if [ -n "$VERSION" ]; then
-            ARGS="$ARGS --version $VERSION"
-          fi
-          bun ./scripts/package-native-addons.ts $ARGS
+        run: bun ./scripts/package-native-addons.ts --target ${{ matrix.target }} --input packages/native/dist --out dist/native-release
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -275,10 +232,11 @@ jobs:
           name: native-${{ matrix.target }}
           path: dist/native-release/
 
+  # The run that built the macOS addons has packaged a macOS app with them. This packages the Linux app on the oldest system that we support.
   verify-release:
     name: Getting Started against release artifacts
-    needs: [build-packages, build-macos]
-    runs-on: macos-26
+    needs: [build-packages, build-linux]
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -302,18 +260,17 @@ jobs:
       - name: Download prebuilt native addons
         uses: actions/download-artifact@v8
         with:
-          name: native-darwin-arm64
+          name: native-linux-x64
           path: dist/native-release
 
-      # CI has run the develop commands, which do not use the addons.
       - name: Run the documented ship commands
         run: |
           node scripts/smoke-getting-started.mjs ship-desktop \
-            --stage dist/publish --native dist/native-release/npm/darwin-arm64
+            --stage dist/publish --native dist/native-release/npm/linux-x64
 
   publish-release:
     name: Publish GitHub Release & npm Packages
-    needs: [build-packages, build-macos, build-windows, build-linux, verify-release]
+    needs: [build-packages, package-macos, build-windows, build-linux, verify-release]
     runs-on: ubuntu-latest
     # The environment and this file's name are what npm trusts: `node scripts/publish-npm.mjs trust` tells it.
     environment: npm

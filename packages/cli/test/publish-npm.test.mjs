@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { execFileSync } from "node:child_process"
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
+import { join, relative } from "node:path"
+import { inputs, reusableRun } from "../../../scripts/macos-addons.mjs"
 import { publishPlan, releasePackages } from "../../../scripts/publish-npm.mjs"
 import { ciVerdict } from "../../../scripts/require-ci.mjs"
 
@@ -10,6 +12,8 @@ test("GS-11: a release has every public package, each after the ones that it dep
   const manifests = readdirSync(packages).map(name => join(packages, name, "package.json")).filter(existsSync)
     .map(path => JSON.parse(readFileSync(path, "utf8"))).filter(manifest => !manifest.private)
   const names = releasePackages().map(entry => entry.name)
+  const nativeVersions = Object.values(manifests.find(manifest => manifest.name === "@sunglint/native").publishConfig.optionalDependencies)
+  expect(new Set([...manifests.map(manifest => manifest.version), ...nativeVersions]).size).toBe(1)
   const order = name => names.indexOf(name)
   const native = Object.keys(manifests.find(manifest => manifest.name === "@sunglint/native").publishConfig.optionalDependencies)
   expect(names.toSorted()).toEqual([...manifests.map(manifest => manifest.name), ...native].toSorted())
@@ -56,4 +60,34 @@ test("GS-11: a release needs a CI run of main that passed, and waits for one tha
     const expected = !own.length ? "missing" : own.some(run => run.conclusion === "success") ? "passed" : own.some(run => !run.conclusion) ? "running" : "failed"
     expect(ciVerdict([a, b])).toBe(expected)
   }
+})
+
+test("GS-11: macOS addons are used again only from our own main and only for the same sources", () => {
+  const content = { HEAD: "new", same: "new", old: "old" }
+  const artifacts = []
+  for (const expired of [false, true]) for (const head_branch of ["main", "other"]) for (const head_repository_id of [1, 2]) for (const head_sha of ["same", "old", "unknown"]) {
+    const id = artifacts.length + 1
+    artifacts.push({ id, expired, workflow_run: { id: id * 10, repository_id: 1, head_repository_id, head_branch, head_sha } })
+  }
+  const usable = ({ expired, workflow_run: run }) => !expired && run.head_branch === "main" && run.head_repository_id === 1 && run.head_sha === "same"
+  for (const a of artifacts) for (const b of artifacts) {
+    const expected = [a, b].filter(usable).map(artifact => artifact.workflow_run.id)
+    expect(reusableRun([a, b], "HEAD", sha => content[sha])).toBe(expected.length ? Math.max(...expected) : undefined)
+  }
+  expect(reusableRun([], "HEAD", sha => content[sha])).toBeUndefined()
+})
+
+test("GS-11: a change of any crate or shader in the macOS addons asks for new ones", () => {
+  const root = join(packages, "..")
+  const covered = path => inputs.some(input => path === input || path.startsWith(`${input}/`))
+  for (const input of inputs) expect([input, existsSync(join(root, input))]).toEqual([input, true])
+  const tree = execFileSync("cargo", ["tree", "--locked", "--package", "sunglint-macos", "--package", "sunglint-hal", "--target", "aarch64-apple-darwin",
+    "--edges", "normal,build", "--prefix", "none", "--format", "{p}"], { cwd: root, encoding: "utf8" })
+  const crates = [...new Set([...tree.matchAll(/\((\/[^)]+)\)/g)].map(match => relative(realpathSync(root), match[1])).filter(path => path.startsWith("packages/")))]
+  expect(crates.length).toBeGreaterThan(4)
+  expect(crates.filter(path => !covered(path))).toEqual([])
+  const sources = readdirSync(join(packages, "ui/src"), { recursive: true }).filter(name => name.endsWith(".ts"))
+  const shaders = sources.filter(name => /@(?:vertex|fragment|compute)\b/.test(readFileSync(join(packages, "ui/src", name), "utf8")))
+  expect(shaders.length).toBeGreaterThan(1)
+  expect(shaders.filter(name => !covered(`packages/ui/src/${name}`))).toEqual([])
 })
