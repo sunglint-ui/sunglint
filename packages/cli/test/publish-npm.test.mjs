@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { publishPlan, releasePackages } from "../../../scripts/publish-npm.mjs"
+import { ciVerdict } from "../../../scripts/require-ci.mjs"
 
 const packages = join(import.meta.dir, "../..")
 
@@ -38,5 +39,21 @@ test("GS-11: a release publishes what npm lacks, and needs the token only for a 
       for (const { name } of plan.slice(0, done)) now.set(name, [...(now.get(name) ?? []), "2"])
       expect(publishPlan(release, now, true)).toEqual(plan.slice(done))
     }
+  }
+})
+
+test("GS-11: a release needs a CI run of main that passed, and waits for one that has not ended", () => {
+  const kinds = []
+  for (const head_branch of ["main", "other"]) for (const event of ["push", "workflow_dispatch", "pull_request"]) {
+    for (const [status, conclusion] of [["queued", null], ["in_progress", null], ["completed", "success"], ["completed", "failure"], ["completed", "cancelled"]]) {
+      kinds.push({ head_branch, event, status, conclusion })
+    }
+  }
+  const counts = run => run.head_branch === "main" && run.event !== "pull_request"
+  expect(ciVerdict([])).toBe("missing")
+  for (const a of kinds) for (const b of kinds) {
+    const own = [a, b].filter(counts)
+    const expected = !own.length ? "missing" : own.some(run => run.conclusion === "success") ? "passed" : own.some(run => !run.conclusion) ? "running" : "failed"
+    expect(ciVerdict([a, b])).toBe(expected)
   }
 })

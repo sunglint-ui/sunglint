@@ -21,8 +21,19 @@ permissions:
 # Pipeline: ci -> build-* -> verify-release -> publish-release
 jobs:
   ci:
-    name: CI
-    uses: ./.github/workflows/ci.yml
+    name: CI has passed for this commit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Wait for the CI run of main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/require-ci.mjs
 
   build-packages:
     name: Build & Stage npm Packages
