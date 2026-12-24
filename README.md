@@ -1,3 +1,7 @@
+
+
+
+
 <!-- This file also ships in the npm packages, so images and links use absolute URLs. -->
 <p align="center">
   <img src="https://raw.githubusercontent.com/sunglint-ui/sunglint/main/assets/svg/sunglint.svg" alt="" width="96" height="96" />
@@ -19,7 +23,7 @@
 <!-- VIDEO: replace VIDEO_URL and add the clip at assets/demo.webp, then uncomment.
 <p align="center">
   <a href="VIDEO_URL">
-    <img src="https://raw.githubusercontent.com/sunglint-ui/sunglint/main/assets/demo.webp" alt="One Sunglint app running side by side in a browser and a macOS window. Click to watch the full video." width="800" />
+    <img src="https://github.com/user-attachments/assets/e8df865e-03db-4922-8332-1951844543e4" alt="One Sunglint app running side by side in a browser and a macOS window. Click to watch the full video." width="800" />
   </a>
 </p>
 -->
