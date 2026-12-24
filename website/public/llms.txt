@@ -1,0 +1,97 @@
+# Sunglint
+
+> Sunglint is a deterministic GPU-rendered UI framework for Web (WebGPU + WebGL 2) and Desktop (macOS Metal, Windows Direct3D 12 / Vulkan) with Setup-once fine-grained TSX reactivity and compile-time Tailwind CSS v4.
+
+Base URL: https://github.com/sunglint-ui/sunglint/blob/main/docs/
+Website: https://nacre-ui.watermaple.tech/docs/
+Repository: https://github.com/sunglint-ui/sunglint
+
+Important notes:
+
+- Sunglint renders onto a retained GPU scene graph with **no DOM, no CSS runtime, and no virtual DOM**.
+- Components use **Setup-once TSX** (`"jsx": "preserve"`, `"jsxImportSource": "@sunglint/ui"`, compiled via `sunglintSolidCompiler()` or `@sunglint/compiler/bun/preload`). It is *not* React — component functions execute once, never destructure `props` at setup top-level, and use `<Show>` / `<For>` / `<Index>` / `<Switch>` instead of plain JS `if` or `.map()`.
+- Styling uses compile-time `@sunglint/tailwind` (`class`, `classList`, `cn()`, `cva()`). Every conditional class literal setting `border-<color>` must also include a border width (e.g. `bg-accent border border-accent`).
+- Docs link directly to runnable `_demos/*.tsx` / `_examples/*` files and TypeScript definitions in `packages/*/src/`.
+
+## Docs
+
+- [Introduction](index.md): Architecture overview, Setup-once execution, four GPU backends, and guide map.
+- [Quick Start](getting-started/quick-start.md): Scaffolding (`bun create sunglint`), `tsconfig.json`, Vite/Bun compiler setup, and starter Web/Desktop apps.
+- [Reactive](reactive/index.md): Signals, memos, effects, selectors, contexts, stores, ownership, and lifecycle cleanup.
+- [Control Flow](reactive/control-flow.md): `<Show>`, `<For>`, `<Index>`, `<Switch>`, `<Match>`, and `<ErrorBoundary>`.
+- [Text](text/index.md): Single-style GPU `<Text>` labels, shared content model, and typography props.
+- [Paragraph](text/paragraph.md): Multi-run copyable `<Paragraph>` with `TextRun`, inline `href` links, and selection.
+- [Text Engine](text/text-engine.md): Low-level `EditorTextLayout` and IME editing protocol (`TextInputTarget`, `TextInputStreamTarget`).
+- [Rendering](rendering/index.md): Shared host prop contracts (`ViewLayoutProps`, `InteractionProps`, `ContainerProps`) and render primitives.
+- [Rect](rendering/rect.md): Interactive render atom (`<Rect>`) with surface styling, `draw` hook, `measureWidth`/`measureHeight`, and `connect`.
+- [Canvas](rendering/canvas.md): Multi-layer GPU 2D `<Canvas>` and `<CanvasLayer>` with independent layer invalidation and vector paths.
+- [SVG](rendering/svg.md): Inline `<Svg>` markup rendered as a cached GPU texture.
+- [Image & Video](rendering/image.md): Raster `<Image>` texture decoding and caching (see [Video](rendering/video.md) for native `<Video>` playback).
+- [Shader](rendering/shader.md): Portable WGSL surface paint (`defineShaderPaint()`) and optical backdrop (`defineBackdropShader()`) shaders with Tailwind `registerEffect()` binding and reactive uniforms.
+- [Custom Pass](rendering/custom-pass.md): Runtime-compiled WGSL `@compute`/`@vertex`/`@fragment` GPU passes with storage buffers (`defineCustomPass()`).
+- [Layout](layout/index.md): Deterministic two-pass GPU layout (`Col`, `Row`, `Spacer`, `Resizer`, `Grid`, `ScrollView`, `Layers`, `Overlay`, `LazyList`).
+- [Col & Row](layout/col-row.md): Linear stack containers, `gap`, `justify`, `align`, flow wrapping, and `<Spacer>`.
+- [Resizer](layout/resizer.md): Zero-footprint seam resizer for `Row` and `Col` splits.
+- [Grid](layout/grid.md): Two-dimensional `<Grid>` / `<GridCell>` with fixed tracks, `fr()`, and column/row spans.
+- [ScrollView](layout/scrollview.md): Headless scroll viewport with `createScrollController()`, sticky headers, overscroll, and SDF scrollbars.
+- [Layers](layout/layers.md): Local multi-layer composition (`<Layers>`), `overlay`/`matchParent` sizing, `pointerEvents="box-none"`, and sibling `zIndex` ordering.
+- [Overlays](layout/overlays.md): Scene-level floating `<Overlay>` layers with `anchor`/`point`/`viewport`/`center` placement, auto-flip, out-paint, `layoutId` shared-element FLIP, `backdropClass`, and dismissal.
+- [Virtualization](layout/virtualization.md): 10k+ row/column `<LazyList>` with Fenwick-tree $O(\log N)$ `scrollTo(key)` and stable host reuse.
+- [Custom Layout](layout/custom-layout.md): Custom GPU layout engines via `<Layout>`, `defineLayoutProtocol()`, `resolveViewportWindow()`, and `float64` floating `origin`.
+- [Tailwind CSS Overview](styling/tailwind.md): Build-time `class`, `className`, `classList`, `cn()`, `cva()`, runtime continuous custom variables (`var(--*)` & `vars`), `--sunglint-paint`/`--sunglint-backdrop` effect binding across all 18 views, and `resolveClassProps()`.
+- [Utilities & Behavior](styling/utilities.md): Box visuals, partial patches, typography, layout, interactive/group variants, 3D perspective (`rotate-x/y`, `backface-hidden`), CSS differences, and architectural boundaries.
+- [Theming (@theme & Presets)](styling/themes.md): Unified `@sunglint/tailwind/theme.css`, `@import`, `@theme` & `.dark` / `[data-theme="dark"]`, OKLCH scale synthesis, pruned semantic roles + `s0..s9` ladder, and `checkTheme()`.
+- [Surfaces & Regions](styling/surfaces.md): Solid `region-*` workspace panes and `surface-*` elevation presets, and how to customize them.
+- [Backdrop Effects](styling/backdrop-effects.md): `backdrop-*` effects on any box host and `<Overlay>`: blur, built-in glass presets, custom effects, sampling order, selection rules and performance.
+- [Example: Liquid Glass](styling/liquid-glass.md): Lifting toggle, draggable lens and morphing search overlay built from `backdrop-glass*`.
+- [Interaction](interaction/index.md): Bidirectional `interact` subscription protocol, Web-aligned single-shot event sugars, and `@sunglint/components/fsm` controllers.
+- [Pointer & Press](interaction/pointer-hover.md): `interact` pointer capture streams, `createPressable()`, `createTrack()`, Web hover/click/wheel sugars, and multi-touch `gesture` streams.
+- [Keyboard & Focus](interaction/keyboard-focus.md): Logical focus, `onFocus` / `onBlur`, `onKeyDown` / `onKeyUp`, `createFocusHandle()`, and `createRovingFocus()`.
+- [Drag & Drop](interaction/drag-drop.md): In-app `createDragDrop()` (`<DragOverlay>`, `<DropSlot>`) and OS file drops (`onDragOver`, `onDrop`).
+- [Animation](animation/index.md): Frame-clock GPU animations overview.
+- [Physics Core](animation/animated-value.md): `createAnimatedValue()`, `spring()`, `decay`, `hitstop`, `keyframes()`, and `rubberBand`.
+- [Transitions](animation/transitions.md): Enter/exit `transition`, mounted animations, `<Collapse>`, and reduced motion.
+- [FLIP & Shared Elements](animation/layout-transition.md): GPU-anchored `layoutTransition` and shared-element `layoutId`.
+- [Accessibility](accessibility/index.md): Semantic Accessibility Tree synced to ARIA, macOS NSAccessibility, Windows UI Automation, and `@sunglint/testing`.
+- [Roles & Sub-Elements](accessibility/roles.md): Semantic roles, decorative `accessibility={false}`, and multi-element sub-regions.
+- [States & Actions](accessibility/states-actions.md): Reactive states and semantic `onPress`/`onSetValue`/`onAdjust` actions.
+- [Live Regions](accessibility/live-regions.md): `useAnnouncer()` and `liveRegion` polite/assertive announcements.
+- [Using Headless Primitives](primitives/guide.md): Hosts via `as`, render-prop state, controlled values, and what is built in versus yours.
+- [Primitive Catalog](primitives/catalog.md): Every `Primitive.*` name with parts, state, styled counterpart and accessibility roles.
+- [Basic Primitives](primitives/basic.md): Button, toggle, checkbox, switch, radio, slider, progress, heading, link, disclosure and accordion.
+- [Input Primitives](primitives/input.md): Text input, number, file, date, color, select and label binding.
+- [Navigation Primitives](primitives/navigation.md): Navigation landmark, breadcrumb, pagination and tabs.
+- [Overlay Primitives](primitives/overlays.md): Dialog, menu and tooltip.
+- [Data & Display Primitives](primitives/data-display.md): Tree and table.
+- [Components Overview](components/index.md): Styled presets, grouped under `basic/`, `input/`, `navigation/`, `overlays/` and `data-display/` in `docs/components/`. Headless forms are under `primitives/`.
+- [Audio](audio/index.md): `@sunglint/native/audio` on macOS and Windows desktop apps; platform support and resource lifetime.
+- [Audio Playback](audio/playback.md): `createAudioPlayer()` for files, URLs and WAV data, with controls, state signals and events.
+- [Audio Recording](audio/recording.md): `createAudioRecorder()` from the microphone or a PCM16 stream to WAV, and microphone permission.
+- [Testing](testing/index.md): Headless GPU-free `render()` scene testing, accessibility queries, and deterministic virtual clock.
+- [Profiling & Performance](testing/performance.md): `SUNGLINT_CPU_PROFILE`, `FrameStats`, and `@sunglint/perf` Metal benchmarks.
+- [App & Host](app-host/index.md): `RouteView`, `TitleBar`, safe areas, locale, storage, clipboard, and low-level `ViewHost` connections.
+- [Shortcuts](app-host/shortcuts.md): App-level keyboard `Shortcut` and `ShortcutContext` dispatch (`<Shortcuts>`, `createShortcuts()`).
+- [Desktop (@sunglint/native)](app-host/desktop.md): Multi-window macOS (Metal) & Windows (D3D12/Vulkan) apps, `<Window>`, `<TrayWindow>`, menus, and lifecycle hooks.
+- [Web & Live Embeds](app-host/web.md): `mount()`, `mountWidget()`, and runtime-compiled `<sunglint-live>` embeds.
+- [Distribute](distribute/index.md): `sunglint build` for Web, macOS, Windows, and Linux, code signing for release, and Ed25519 auto-updates.
+
+## Examples
+
+- [Chart Studio](https://github.com/sunglint-ui/sunglint/blob/main/examples/chart/src/app.tsx): Multi-subplot GPU charts with synchronized crosshairs, candlesticks, and brush zoom.
+- [Gantt Timeline](https://github.com/sunglint-ui/sunglint/blob/main/examples/gantt/src/app.tsx): Virtualized project timeline using custom GPU `LayoutProtocol`.
+- [Streaming Markdown Reader](https://github.com/sunglint-ui/sunglint/blob/main/examples/markdown/src/app.tsx): Worker-parsed streaming Markdown reader across Web and Desktop.
+- [Media Player](https://github.com/sunglint-ui/sunglint/blob/main/examples/player/src/app.tsx): Video playback with custom GPU controls and overlay chrome.
+- [Shader Studio](https://github.com/sunglint-ui/sunglint/blob/main/examples/shader-studio/src/app.tsx): WGSL fragment paint materials paired with a 16,384-particle `@compute` field.
+- [System Monitor](https://github.com/sunglint-ui/sunglint/blob/main/examples/sysmon/src/app.tsx): Multi-chart desktop/web system monitor.
+
+## Reference
+
+Core TypeScript package entrypoints in the upstream repository.
+
+- [@sunglint/ui](https://github.com/sunglint-ui/sunglint/blob/main/packages/ui/src/index.ts): Signals, control flow, text, views, layout, interaction, animation, rendering, accessibility, and app/host namespaces.
+- [@sunglint/components](https://github.com/sunglint-ui/sunglint/blob/main/packages/components/src/index.ts): Accessible UI controls, polymorphic zero-style `Primitive` headless controls (`as={Row|Col|Rect|Layers|Text}`), and pure-TS `@sunglint/components/fsm` state machines (`createPressable`, `createTrack`, analytical springs).
+- [@sunglint/tailwind](https://github.com/sunglint-ui/sunglint/blob/main/packages/tailwind/src/index.ts): Compile-time Tailwind CSS v4 tokens, `cn()`, `cva()`, continuous custom variables (`var(--*)` / `vars`), and unified `theme.css`.
+- [@sunglint/web](https://github.com/sunglint-ui/sunglint/blob/main/packages/web/src/index.ts): WebGPU / WebGL 2 browser host (`mount`, `mountWidget`, `runWebApplication`).
+- [@sunglint/native/app](https://github.com/sunglint-ui/sunglint/blob/main/packages/native/src/app.ts): Desktop multi-window Metal / D3D12 / Vulkan application shell.
+- [@sunglint/testing](https://github.com/sunglint-ui/sunglint/blob/main/packages/testing/src/index.ts): Headless semantic test runner (`render()`).
+- [@sunglint/live](https://github.com/sunglint-ui/sunglint/blob/main/packages/live/src/index.ts): In-browser TSX + Tailwind `<sunglint-live>` sandbox and runtime.

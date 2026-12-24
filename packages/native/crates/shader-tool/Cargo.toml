@@ -1,0 +1,11 @@
+[package]
+name = "sunglint-metal-shader"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+naga = { version = "=30.0.2", default-features = false, features = ["wgsl-in", "msl-out", "hlsl-out", "spv-out", "glsl-out"] }
+naga-types = "=30.0.2"
+serde_json = "1"
+wgpu-types = { version = "=30.0.2", default-features = false }

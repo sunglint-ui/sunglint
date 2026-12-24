@@ -1,0 +1,4 @@
+dist/
+.astro/
+public/sdk/
+node_modules/

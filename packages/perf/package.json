@@ -1,0 +1,20 @@
+{
+  "name": "@sunglint/perf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "bench": "bun src/cli.ts",
+    "gate:cpu": "bun src/cpu-gate.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@sunglint/native": "workspace:*",
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

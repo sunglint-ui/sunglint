@@ -1,0 +1,74 @@
+{
+  "name": "@sunglint/tailwind",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Compile-time Tailwind CSS v4 utilities, OKLCH color scales, and semantic light/dark themes for Sunglint.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/tailwind"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "tailwindcss", "design-system", "theming", "gpu-ui"],
+  "type": "module",
+  "files": [
+    "dist",
+    "theme.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./colors": "./src/theme/colors.ts",
+    "./roles": "./src/theme/roles.ts",
+    "./browser": "./src/browser.ts",
+    "./internal/ast-walk": "./src/ast-walk.ts",
+    "./runtime": "./src/runtime.ts",
+    "./vite": "./src/vite.ts",
+    "./theme.css": "./theme.css"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+      "./colors": { "types": "./dist/theme/colors.d.ts", "import": "./dist/theme/colors.js" },
+      "./roles": { "types": "./dist/theme/roles.d.ts", "import": "./dist/theme/roles.js" },
+      "./browser": { "types": "./dist/browser.d.ts", "import": "./dist/browser.js" },
+      "./internal/ast-walk": { "types": "./dist/ast-walk.d.ts", "import": "./dist/ast-walk.js" },
+      "./runtime": { "types": "./dist/runtime.d.ts", "import": "./dist/runtime.js" },
+      "./vite": { "types": "./dist/vite.d.ts", "import": "./dist/vite.js" },
+      "./theme.css": "./theme.css"
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json"
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@babel/parser": "8.1.0",
+    "colorjs.io": "0.7.1",
+    "magic-string": "1.4.5",
+    "postcss": "8.5.32",
+    "@sunglint/ui": "workspace:*",
+    "tailwindcss": "4.3.5"
+  },
+  "peerDependencies": {
+    "vite": "^8.3.6"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@babel/types": "8.1.0",
+    "@types/node": "26.6.6",
+    "@webgpu/types": "0.1.74",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

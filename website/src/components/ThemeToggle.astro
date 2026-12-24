@@ -1,0 +1,159 @@
+---
+interface Props {
+  class?: string
+}
+
+const { class: className = "" } = Astro.props
+---
+
+<sunglint-theme-toggle class={className}>
+  <button
+    type="button"
+    class="sunglint-theme-toggle"
+    role="switch"
+    aria-checked="true"
+    aria-label="Toggle color theme"
+    title="Toggle light/dark mode"
+  >
+    <span class="sunglint-theme-icon sunglint-theme-sun" aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+        <circle cx="8" cy="8" r="3" />
+        <path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1" />
+      </svg>
+    </span>
+    <span class="sunglint-theme-icon sunglint-theme-moon" aria-hidden="true">
+      <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13.4 10.1A5.6 5.6 0 0 1 5.9 2.6a5.6 5.6 0 1 0 7.5 7.5Z" />
+      </svg>
+    </span>
+    <span class="sunglint-theme-thumb" aria-hidden="true"></span>
+  </button>
+</sunglint-theme-toggle>
+
+<style is:global>
+  sunglint-theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+  }
+
+  .sunglint-theme-toggle {
+    position: relative;
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 46px;
+    height: 24px;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-gray-6);
+    color: var(--sl-color-gray-3);
+    cursor: pointer;
+    transform: scale(var(--dyn-scale, 1));
+    transition: border-color 140ms ease;
+  }
+
+  .sunglint-theme-toggle:hover,
+  .sunglint-theme-toggle[data-phase="hovered"] {
+    border-color: var(--sl-color-gray-4);
+  }
+
+  .sunglint-theme-toggle[data-focus-visible="true"],
+  .sunglint-theme-toggle:focus-visible {
+    outline: 1.5px solid var(--sl-color-gray-3);
+    outline-offset: 2px;
+  }
+
+  .sunglint-theme-icon {
+    position: relative;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    transition: color 150ms ease, opacity 150ms ease;
+  }
+
+  .sunglint-theme-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--ctx-accent);
+    transform: translate3d(calc(var(--switch-progress, 1) * 22px), 0, 0);
+    will-change: transform;
+    z-index: 1;
+  }
+
+  .sunglint-theme-toggle:not([data-primitive="track"]) .sunglint-theme-thumb {
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  :root[data-theme="light"] .sunglint-theme-toggle:not([data-primitive="track"]) .sunglint-theme-thumb {
+    transform: translate3d(0, 0, 0);
+  }
+
+  /* Dark mode (default): thumb on right over moon */
+  .sunglint-theme-sun {
+    opacity: 0.65;
+  }
+  .sunglint-theme-moon {
+    color: var(--ctx-on-accent);
+    opacity: 1;
+  }
+
+  /* Light mode: thumb on left over sun */
+  :root[data-theme="light"] .sunglint-theme-sun {
+    color: var(--ctx-on-accent);
+    opacity: 1;
+  }
+  :root[data-theme="light"] .sunglint-theme-moon {
+    color: var(--ctx-muted-text);
+    opacity: 0.7;
+  }
+</style>
+
+<script>
+  const STORAGE_KEY = "starlight-theme"
+
+  function currentTheme(): "light" | "dark" {
+    return document.documentElement.dataset.theme === "light" ? "light" : "dark"
+  }
+
+  function syncFallback(mode: "light" | "dark"): void {
+    const isDark = mode === "dark"
+    document.querySelectorAll<HTMLButtonElement>("sunglint-theme-toggle .sunglint-theme-toggle").forEach(btn => {
+      if (btn.getAttribute("data-primitive") === "track") return
+      btn.setAttribute("aria-checked", isDark ? "true" : "false")
+      btn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode")
+      btn.title = isDark ? "Switch to light mode" : "Switch to dark mode"
+    })
+  }
+
+  class SunglintThemeToggle extends HTMLElement {
+    connectedCallback() {
+      const btn = this.querySelector<HTMLButtonElement>(".sunglint-theme-toggle")
+      if (!btn || btn.dataset.fallbackBound === "true") return
+      btn.dataset.fallbackBound = "true"
+      syncFallback(currentTheme())
+      btn.addEventListener("click", () => {
+        if (btn.getAttribute("data-primitive") === "track") return
+        const next = currentTheme() === "light" ? "dark" : "light"
+        document.documentElement.dataset.theme = next
+        try {
+          localStorage.setItem(STORAGE_KEY, next)
+        } catch {}
+        syncFallback(next)
+      })
+    }
+  }
+
+  if (!customElements.get("sunglint-theme-toggle")) {
+    customElements.define("sunglint-theme-toggle", SunglintThemeToggle)
+  }
+</script>

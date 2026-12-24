@@ -1,0 +1,44 @@
+{
+  "name": "@sunglint/testing",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Fast headless scene testing with semantic accessibility queries and virtual clock for Sunglint.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/testing"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "testing", "headless", "accessibility"],
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*",
+    "@sunglint/web": "workspace:*"
+  },
+  "devDependencies": {
+    "@sunglint/components": "workspace:*",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

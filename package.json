@@ -1,0 +1,18 @@
+{
+  "name": "sunglint-workspace",
+  "private": true,
+  "packageManager": "bun@1.5.0",
+  "workspaces": [
+    "packages/*",
+    "examples/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd website dev",
+    "check": "bun --filter '*' check",
+    "build": "bun run check && bun run --cwd website build",
+    "build:packages": "bun ./scripts/build-packages.ts",
+    "preview": "bun run --cwd website preview",
+    "perf": "bun --filter @sunglint/perf bench",
+    "verify:docs": "bun test website/test && bun run --cwd website check && bun run --cwd website build && bun run --cwd website verify"
+  }
+}

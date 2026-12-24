@@ -1,0 +1,42 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [
+    ".astro/types.d.ts",
+    "src/**/*",
+    "../docs/_demos/**/*.tsx",
+    "../docs/**/_demos/**/*.tsx",
+    "../docs/_examples/**/*.ts",
+    "../docs/_examples/**/*.tsx",
+    "../docs/**/_examples/**/*.ts",
+    "../docs/**/_examples/**/*.tsx"
+  ],
+  "exclude": ["dist"],
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "@sunglint/ui",
+    "types": ["node", "@webgpu/types"],
+    "paths": {
+      "@sunglint/ui": ["./../packages/ui/src/index.ts"],
+      "@sunglint/ui/jsx-runtime": ["./../packages/ui/src/jsx-types.d.ts"],
+      "@sunglint/ui/jsx-dev-runtime": ["./../packages/ui/src/jsx-types.d.ts"],
+      "@sunglint/ui/compiler-runtime": ["./../packages/ui/src/compiler-runtime.ts"],
+      "@sunglint/components": ["./../packages/components/src/index.ts"],
+      "@sunglint/components/fsm": ["./../packages/components/src/fsm/index.ts"],
+      "@sunglint/tailwind": ["./../packages/tailwind/src/index.ts"],
+      "@sunglint/tailwind/runtime": ["./../packages/tailwind/src/runtime.ts"],
+      "@sunglint/testing": ["./../packages/testing/src/index.ts"],
+      "@sunglint/web": ["./../packages/web/src/index.ts"],
+      "@sunglint/web/webgl2-shaders": ["./../packages/web/src/render/webgl2-shaders.ts"],
+      "@sunglint/native/app": ["./../packages/native/src/app.ts"],
+      "@sunglint/native/audio": ["./../packages/native/src/audio.ts"],
+      "@sunglint/native/updater": ["./../packages/native/src/updater.ts"],
+      "lucide": ["./../packages/live/node_modules/lucide/dist/lucide.d.ts"],
+      "@sunglint/example-chart/web": ["./../examples/chart/src/web.tsx"],
+      "@sunglint/example-gantt/web": ["./../examples/gantt/src/web.tsx"],
+      "@sunglint/example-markdown/web": ["./../examples/markdown/src/web.tsx"],
+      "@sunglint/example-player/web": ["./../examples/player/src/web.tsx"],
+      "@sunglint/example-shader-studio/web": ["./../examples/shader-studio/src/web.tsx"],
+      "@sunglint/example-sysmon/web": ["./../examples/sysmon/src/web.tsx"]
+    }
+  }
+}

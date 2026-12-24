@@ -1,0 +1,12 @@
+[package]
+name = "sunglint-host-common"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+sunglint-napi-common = { path = "../napi-common" }
+sunglint-scene-core = { path = "../../../ui/crates/scene-core" }
+sunglint-text-core = { path = "../../../ui/crates/text-core" }
+napi-sys = { version = "3.4.1", default-features = false, features = ["dyn-symbols", "napi8"] }

@@ -1,0 +1,11 @@
+{
+  // Static site on Cloudflare Workers. There is no Worker script: every request is served from dist/.
+  "name": "sunglint",
+  "compatibility_date": "2026-12-22",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  // Cloudflare creates the DNS record and certificate. Keep the host equal to SITE_URL.
+  "routes": [{ "pattern": "nacre-ui.watermaple.tech", "custom_domain": true }]
+}

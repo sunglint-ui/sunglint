@@ -1,0 +1,65 @@
+{
+  "name": "@sunglint/compiler",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Setup-once TSX and Tailwind compiler for Sunglint (Vite plugin, Bun preload, and browser compiler).",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/compiler"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "compiler", "tsx", "vite-plugin", "bun"],
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./solid": "./src/solid-compiler.ts",
+    "./browser": "./src/browser.ts",
+    "./bun": "./src/bun-plugin.ts",
+    "./bun/preload": "./src/bun-preload.ts",
+    "./vite": "./src/vite.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./solid": { "types": "./dist/solid-compiler.d.ts", "import": "./dist/solid-compiler.js" },
+      "./browser": { "types": "./dist/browser.d.ts", "import": "./dist/browser.js" },
+      "./bun": { "types": "./dist/bun-plugin.d.ts", "import": "./dist/bun-plugin.js" },
+      "./bun/preload": { "types": "./dist/bun-preload.d.ts", "import": "./dist/bun-preload.js" },
+      "./vite": { "types": "./dist/vite.d.ts", "import": "./dist/vite.js" }
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@babel/parser": "8.1.0",
+    "@babel/types": "8.1.0",
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*",
+    "magic-string": "1.4.5"
+  },
+  "peerDependencies": {
+    "vite": "^8.3.6"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

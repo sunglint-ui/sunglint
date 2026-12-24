@@ -1,0 +1,18 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "@sunglint/ui",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": ["node", "@webgpu/types"],
+    "paths": {
+      "@sunglint/ui": ["../packages/ui/src/index.ts"],
+      "@sunglint/ui/host": ["../packages/ui/src/host.ts"],
+      "@sunglint/ui/jsx-runtime": ["../packages/ui/src/jsx-types.d.ts"],
+      "@sunglint/ui/jsx-dev-runtime": ["../packages/ui/src/jsx-types.d.ts"],
+      "@sunglint/tailwind": ["../packages/tailwind/src/index.ts"],
+      "@sunglint/web": ["../packages/web/src/index.ts"],
+      "@sunglint/web/webgl2-shaders": ["../packages/web/src/render/webgl2-shaders.ts"]
+    }
+  }
+}

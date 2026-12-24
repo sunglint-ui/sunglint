@@ -1,0 +1,77 @@
+{
+  "name": "@sunglint/native",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Native macOS (AppKit + Metal), Windows (Win32 + Direct3D 12 / Vulkan) and Linux (Wayland + Vulkan) desktop runtime for Sunglint.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/native"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "desktop", "metal", "d3d12", "vulkan", "macos", "windows", "linux"],
+  "type": "module",
+  "files": [
+    "lib",
+    "src",
+    "prebuilt-platforms.json"
+  ],
+  "exports": {
+    "./app": "./src/app.ts",
+    "./audio": "./src/audio.ts",
+    "./video": "./src/video.ts",
+    "./metal": "./src/metal.ts",
+    "./plugin": "./src/plugin.ts",
+    "./updater": "./src/updater.ts",
+    "./vulkan": "./src/vulkan.ts",
+    "./d3d12": "./src/d3d12.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./app": { "types": "./lib/app.d.ts", "import": "./lib/app.js" },
+      "./audio": { "types": "./lib/audio.d.ts", "import": "./lib/audio.js" },
+      "./video": { "types": "./lib/video.d.ts", "import": "./lib/video.js" },
+      "./metal": { "types": "./lib/metal.d.ts", "import": "./lib/metal.js" },
+      "./plugin": { "types": "./lib/plugin.d.ts", "import": "./lib/plugin.js" },
+      "./updater": { "types": "./lib/updater.d.ts", "import": "./lib/updater.js" },
+      "./vulkan": { "types": "./lib/vulkan.d.ts", "import": "./lib/vulkan.js" },
+      "./d3d12": { "types": "./lib/d3d12.d.ts", "import": "./lib/d3d12.js" }
+    },
+    "optionalDependencies": {
+      "@sunglint/native-darwin-arm64": "0.1.0",
+      "@sunglint/native-darwin-x64": "0.1.0",
+      "@sunglint/native-win32-x64": "0.1.0",
+      "@sunglint/native-win32-arm64": "0.1.0",
+      "@sunglint/native-linux-x64": "0.1.0",
+      "@sunglint/native-linux-arm64": "0.1.0"
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "build:metal": "sh ./scripts/build-metal.sh",
+    "build:scene": "node ./scripts/build-addon.mjs scene",
+    "build:linux": "node ./scripts/build-addon.mjs linux",
+    "build:hal": "sh ./scripts/build-hal.sh",
+    "test:desktop": "bun test ./test/desktop.test.ts ./test/application.test.tsx",
+    "test:audio": "bun test ./test/audio.test.ts",
+    "test:runtime": "bun test ./test/runtime.test.ts ./test/layered-presenter.test.ts",
+    "test:shader": "bun test ./test/shader.test.ts",
+    "test:metal": "bun test ./test/presenter.test.ts ./test/compositor.test.ts ./test/atlas.test.ts ./test/images.test.ts ./test/text.test.ts ./test/glyph-snap.property.test.ts ./test/vector.test.ts ./test/chart.test.tsx ./test/compute.test.ts ./test/layered-gpu.test.ts",
+    "test:d3d12": "bun test ./test/presenter.test.ts ./test/compositor.test.ts ./test/atlas.test.ts ./test/images.test.ts ./test/text.test.ts ./test/glyph-snap.property.test.ts ./test/text-input.test.ts ./test/vector.test.ts ./test/chart.test.tsx ./test/compute.test.ts ./test/layered-gpu.test.ts",
+    "test:ime": "bun test ./test/text-input.test.ts && sh ./scripts/test-text-input.sh"
+  },
+  "dependencies": {
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

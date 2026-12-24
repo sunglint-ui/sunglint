@@ -1,0 +1,67 @@
+[package]
+name = "sunglint-macos"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[[test]]
+name = "text-input"
+path = "tests/text_input.rs"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2", "block2"] }
+libloading = "0.9"
+sunglint-host-common = { path = "../host-common" }
+sunglint-napi-common = { path = "../napi-common", features = ["macos-surface"] }
+sunglint-scene-core = { path = "../../../ui/crates/scene-core" }
+sunglint-text-core = { path = "../../../ui/crates/text-core" }
+napi-sys = { version = "3.4.1", default-features = false, features = ["dyn-symbols", "napi8"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityElement",
+    "NSAppearance", "NSApplication", "NSApplicationScripting", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem",
+    "NSOpenPanel", "NSPanel", "NSSavePanel",
+    "NSDragging", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextInputClient", "NSTextInputContext",
+    "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "objc2-core-foundation", "objc2-quartz-core",
+] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "AVAsset", "AVAssetResourceLoader", "AVCaptureAudioDataOutput", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession",
+    "AVMediaFormat", "AVPlayer", "AVPlayerItem", "block2", "dispatch2", "objc2-core-media",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "CFArray", "CFAttributedString", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFRunLoop", "CFSet", "CFString",
+] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+    "std", "CMTime", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "objc2-core-audio-types",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std", "CGAffineTransform", "CGBitmapContext", "CGColorSpace", "CGContext", "CGGeometry", "CGImage",
+] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = [
+    "std", "CTFont", "CTFontDescriptor", "CTFontTraits", "CTLine", "CTParagraphStyle", "CTRun", "CTStringAttributes", "objc2-core-graphics",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObjCRuntime",
+    "NSObject", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults", "NSUUID", "NSValue", "objc2-core-foundation",
+] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = [
+    "std", "CGImageProperties", "CGImageSource", "objc2-core-graphics",
+] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std", "CABase", "CADisplayLink", "CAFrameRateRange", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal",
+] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "UNError", "UNNotification", "UNNotificationContent", "UNNotificationRequest",
+    "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }

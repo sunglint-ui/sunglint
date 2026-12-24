@@ -1,0 +1,12 @@
+node_modules/
+dist/
+packages/native/lib/
+.sunglint/
+.wrangler/
+.DS_Store
+.playwright-mcp/
+.pnpm-store/
+.*.bun-build
+/packages/native/target/
+/packages/perf/results/
+/packages/perf/.compiled/

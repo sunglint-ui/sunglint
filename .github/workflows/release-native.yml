@@ -1,0 +1,384 @@
+name: Release Sunglint
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (defaults to package.json version, e.g. 0.1.0)"
+        required: false
+        default: ""
+      publish_npm:
+        description: "Publish @sunglint/* and create-sunglint packages to npm (including native-*)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+
+# Pipeline: ci -> build-* -> verify-release -> publish-release
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  build-packages:
+    name: Build & Stage npm Packages
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck workspace
+        run: bun run check
+
+      - name: Build and stage @sunglint/* and create-sunglint packages
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ARGS="--stage dist/publish"
+          if [ -n "$VERSION" ]; then
+            ARGS="$ARGS --version $VERSION"
+          fi
+          bun ./scripts/build-packages.ts $ARGS
+
+      - name: Verify staged tarballs with npm pack --dry-run
+        run: |
+          for dir in dist/publish/*; do
+            echo "Checking $dir"
+            npm pack --dry-run "./$dir" >/dev/null
+          done
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: publish-packages
+          path: dist/publish/
+
+  build-macos:
+    name: Build macOS Addons (${{ matrix.target }})
+    needs: ci
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-26
+          - target: darwin-x64
+            runner: macos-26-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Ensure Xcode Metal Toolchain
+        run: xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build macOS Metal + AppKit addons
+        env:
+          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
+        run: bun --filter @sunglint/native build:metal
+
+      - name: Package prebuilt macOS addons
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ARGS="--target ${{ matrix.target }} --input packages/native/dist --out dist/native-release"
+          if [ -n "$VERSION" ]; then
+            ARGS="$ARGS --version $VERSION"
+          fi
+          bun ./scripts/package-native-addons.ts $ARGS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native-release/
+
+  build-windows:
+    name: Cross-build Windows Addons (${{ matrix.target }})
+    needs: ci
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            arch: x64
+          - target: win32-arm64
+            arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnullvm,aarch64-pc-windows-gnullvm
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Windows addons (windows, d3d12, vulkan)
+        env:
+          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
+          SUNGLINT_BUILD_NATIVE_FROM_SOURCE: "1"
+        run: |
+          bun -e '
+            import { projectAt, withNative } from "./packages/cli/src/project.mjs"
+            import { nativePlan, prepareNative } from "./packages/cli/src/native-build.mjs"
+            import { cpSync, mkdirSync } from "node:fs"
+            import { join } from "node:path"
+            const project = withNative(projectAt("examples/markdown"))
+            const plan = nativePlan(project, "windows", "${{ matrix.arch }}")
+            const runtime = await prepareNative(project, plan)
+            mkdirSync("dist/win-addons", { recursive: true })
+            cpSync(join(runtime, "native"), "dist/win-addons", { recursive: true })
+          '
+
+      - name: Package prebuilt Windows addons
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ARGS="--target ${{ matrix.target }} --input dist/win-addons --out dist/native-release"
+          if [ -n "$VERSION" ]; then
+            ARGS="$ARGS --version $VERSION"
+          fi
+          bun ./scripts/package-native-addons.ts $ARGS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native-release/
+
+  build-linux:
+    name: Build Linux Addons (${{ matrix.target }})
+    needs: ci
+    # The addons need at least the glibc they are built with, so build on the oldest system we support.
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-22.04
+          - target: linux-arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> dist/.native-build/rust-target
+
+      - name: Install the libraries that the window addon links
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libharfbuzz-dev pkg-config
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Linux addons (linux, vulkan)
+        env:
+          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
+        run: |
+          bun --filter @sunglint/native build:linux
+          bun --filter @sunglint/native build:hal
+
+      - name: Package prebuilt Linux addons
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ARGS="--target ${{ matrix.target }} --input packages/native/dist --out dist/native-release"
+          if [ -n "$VERSION" ]; then
+            ARGS="$ARGS --version $VERSION"
+          fi
+          bun ./scripts/package-native-addons.ts $ARGS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native-release/
+
+  verify-release:
+    name: Getting Started against release artifacts
+    needs: [build-packages, build-macos]
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Download staged npm packages
+        uses: actions/download-artifact@v8
+        with:
+          name: publish-packages
+          path: dist/publish
+
+      - name: Download prebuilt native addons
+        uses: actions/download-artifact@v8
+        with:
+          name: native-darwin-arm64
+          path: dist/native-release
+
+      - name: Run the documented develop and ship commands
+        run: |
+          node scripts/smoke-getting-started.mjs dev-node dev-bun ship-desktop \
+            --stage dist/publish --native dist/native-release/npm/darwin-arm64
+
+  publish-release:
+    name: Publish GitHub Release & npm Packages
+    needs: [build-packages, build-macos, build-windows, build-linux, verify-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download prebuilt native artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: dist/release-artifacts
+          merge-multiple: true
+
+      - name: Download staged npm packages
+        uses: actions/download-artifact@v8
+        with:
+          name: publish-packages
+          path: dist/publish
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cat dist/release-artifacts/*.sha256 | sort > dist/release-artifacts/SHA256SUMS.txt
+          cat dist/release-artifacts/SHA256SUMS.txt
+
+      - name: Attach prebuilt archives to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/release-artifacts/sunglint-native-*.tar.gz
+            dist/release-artifacts/SHA256SUMS.txt
+
+      - name: Publish packages to npm
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN not configured; skipping npm publish."
+            exit 0
+          fi
+
+          publish_pkg() {
+            local dir="$1"
+            local spec
+            spec=$(node -p "const p=require('./' + process.argv[1] + '/package.json'); p.name + '@' + p.version" "$dir")
+            if npm view "$spec" version >/dev/null 2>&1; then
+              echo "Already published: $spec (skipping)"
+              return 0
+            fi
+            echo "Publishing $spec from $dir"
+            (cd "$dir" && npm publish --access public --provenance)
+          }
+
+          # 1. Publish the optional platform packages first
+          for dir in dist/release-artifacts/npm/*; do
+            publish_pkg "$dir"
+          done
+
+          # 2. Publish core JS/TS packages in dependency order
+          for pkg in \
+            sunglint__ui \
+            sunglint__tailwind \
+            sunglint__compiler \
+            sunglint__components \
+            sunglint__web \
+            sunglint__testing \
+            sunglint__native \
+            sunglint__live \
+            sunglint__cli \
+            create-sunglint
+          do
+            publish_pkg "dist/publish/$pkg"
+          done

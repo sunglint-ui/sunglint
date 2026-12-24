@@ -1,0 +1,381 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call: # reused as the first stage of deploy-website and release-native
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Pipeline:
+#   1. typecheck
+#   2. unit-tests · website · native-macos · native-windows
+#   3. packages (needs unit-tests)
+#   4. getting-started-web (needs packages, website) · getting-started-desktop (needs packages, native-macos)
+jobs:
+  typecheck:
+    name: "1 · Typecheck"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck workspace
+        run: bun run check
+
+  unit-tests:
+    name: "2 · Unit Tests"
+    needs: typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> dist/.native-build/rust-target
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The WASM / native parity tests pick the native engine for their platform. This one needs no GPU SDK.
+      - name: Build the headless scene engine
+        run: bun --filter @sunglint/native build:scene
+
+      - name: Run headless tests (--isolate)
+        run: |
+          bun test --isolate \
+            packages/ui/test \
+            packages/tailwind/test \
+            packages/components/test \
+            packages/compiler/test \
+            packages/web/test \
+            packages/cli/test \
+            packages/create-sunglint/test \
+            packages/testing/test \
+            packages/live/test \
+            packages/native/test/formal \
+            packages/native/test/addon.test.ts \
+            packages/native/test/scene-core.test.ts \
+            packages/native/test/video.test.ts \
+            packages/native/test/updater.test.ts \
+            packages/native/test/desktop.test.ts \
+            packages/native/test/application.test.tsx \
+            packages/native/test/lifecycle.test.tsx \
+            packages/native/test/clipboard.test.ts \
+            packages/native/test/file-drop.test.ts \
+            packages/native/test/native-input.test.ts \
+            packages/native/test/runtime.test.ts \
+            packages/native/test/layered-presenter.test.ts \
+            examples/chart/test \
+            examples/editor/test \
+            examples/gantt/test \
+            examples/markdown/test \
+            examples/sysmon/test
+
+  live-sdk-and-website:
+    name: "2 · Live SDK & Website Verify"
+    needs: typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install workspace dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build @sunglint/live SDK
+        run: bun --filter @sunglint/live build:sdk
+
+      - name: Install website dependencies
+        working-directory: website
+        run: bun install
+
+      - name: Typecheck, test & verify website (docs, _demos & /llms*.txt)
+        working-directory: website
+        run: bun test && bun run check && bun run build && bun run verify
+
+  native-macos:
+    name: "2 · Native Check (macOS arm64 & x64)"
+    needs: typecheck
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Cargo check macOS crates & HAL (arm64 + x64)
+        env:
+          SUNGLINT_DISABLE_METAL_COMPILER: "1"
+        run: |
+          mkdir -p dist/.native-build/ci-hal-macos
+          bun packages/native/scripts/prepare-hal-shaders.ts metal dist/.native-build/ci-hal-macos dist/.native-build
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            SUNGLINT_HAL_SHADERS="$PWD/dist/.native-build/ci-hal-macos" \
+              cargo check --locked --target "$target" \
+                -p sunglint-macos \
+                -p sunglint-hal \
+                -p sunglint-plugin-sdk \
+                -p sunglint-scene-core \
+                -p sunglint-text-core \
+                -p sunglint-vector \
+                -p sunglint-metal-shader
+          done
+
+      - name: Shader translation and committed WebGL2 programs
+        run: bun test ./packages/native/test/shader.test.ts
+
+  native-windows:
+    name: "2 · Native Check (Windows x64 & arm64)"
+    needs: typecheck
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,x86_64-pc-windows-gnullvm,aarch64-pc-windows-gnullvm
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Compile an application host with its icon
+        run: bun test ./packages/cli/test/bun-host.test.mjs ./packages/cli/test/icon.test.mjs
+
+      - name: Cargo check Windows crates & HAL (x64 + arm64)
+        shell: bash
+        env:
+          SUNGLINT_DISABLE_DX12_COMPILER: "1"
+        run: |
+          mkdir -p dist/.native-build/ci-hal-windows
+          bun packages/native/scripts/prepare-hal-shaders.ts dx12 dist/.native-build/ci-hal-windows dist/.native-build
+          bun packages/native/scripts/prepare-hal-shaders.ts vulkan dist/.native-build/ci-hal-windows dist/.native-build
+          cargo check --locked --target x86_64-pc-windows-msvc \
+            -p sunglint-windows \
+            -p sunglint-plugin-sdk \
+            -p sunglint-scene-core \
+            -p sunglint-text-core \
+            -p sunglint-vector
+          for target in x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm; do
+            SUNGLINT_HAL_SHADERS="$PWD/dist/.native-build/ci-hal-windows" \
+              cargo check --locked --target "$target" \
+                -p sunglint-windows \
+                -p sunglint-hal \
+                -p sunglint-plugin-sdk \
+                -p sunglint-vector
+            SUNGLINT_HAL_SHADERS="$PWD/dist/.native-build/ci-hal-windows" \
+              cargo check --locked -p sunglint-hal --features vulkan --target "$target"
+          done
+
+  native-linux:
+    name: "2 · Native Check (Linux x64)"
+    needs: typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> dist/.native-build/rust-target
+
+      - name: Install Wayland, Weston and a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libharfbuzz-dev pkg-config \
+            fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+            weston mesa-vulkan-drivers vulkan-validationlayers
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Rust tests
+        run: cargo test --locked -p sunglint-linux --target-dir dist/.native-build/rust-target
+
+      - name: Build the Linux addons
+        run: packages/native/scripts/linux-dev.sh build
+
+      - name: Text and image decoding
+        run: |
+          cd packages/native
+          bun test --isolate ./test/text.test.ts ./test/text-*.property.test.ts ./test/native-text-core.test.ts ./test/word-placement.property.test.ts \
+            ./test/t9-cross-host-differential.test.ts ./test/glyph-host.property.test.ts ./test/atlas.test.ts ./test/images.test.ts
+
+      - name: Open a window in Weston
+        env:
+          SUNGLINT_REQUIRE_LINUX_WINDOW: "1"
+          WESTON_RENDERER: pixman
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/wayland
+        run: |
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          bun test ./packages/native/test/linux-window.test.ts
+
+  packages:
+    name: "3 · Build & Stage npm Packages"
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and stage publishable packages
+        run: bun ./scripts/build-packages.ts --stage dist/publish
+
+      - name: Upload staged packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-packages
+          path: dist/publish/
+
+  getting-started-web:
+    name: "4 · Getting Started (web: Node + Vite, Bun)"
+    needs: [packages, live-sdk-and-website]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Download staged npm packages
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-packages
+          path: dist/publish
+
+      - name: Run the documented develop commands
+        run: node scripts/smoke-getting-started.mjs dev-node dev-bun --stage dist/publish
+
+  getting-started-desktop:
+    name: "4 · Getting Started (desktop)"
+    needs: [packages, native-macos]
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Download staged npm packages
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-packages
+          path: dist/publish
+
+      - name: Ensure Xcode Metal Toolchain
+        run: xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build and package the macOS addons
+        env:
+          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
+        run: |
+          bun --filter @sunglint/native build:metal
+          bun ./scripts/package-native-addons.ts --target darwin-arm64 --input packages/native/dist --out dist/native-release
+
+      - name: Run the documented ship commands
+        run: |
+          node scripts/smoke-getting-started.mjs ship-desktop \
+            --stage dist/publish --native dist/native-release/npm/darwin-arm64

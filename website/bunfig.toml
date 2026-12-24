@@ -1,0 +1,2 @@
+[test]
+preload = ["../packages/compiler/src/bun-preload.ts"]

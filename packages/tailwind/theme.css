@@ -1,0 +1,281 @@
+/*
+ * Sunglint Canonical Theme & Surface Baseline
+ *
+ * Single source of truth for default light/dark semantic color roles, typography,
+ * horizontal Z=0 workspace `region-*` presets, vertical solid `surface-*` presets,
+ * and pure Tailwind `backdrop-*` optical presets.
+ *
+ * Import in your app theme stylesheet to extend or override tokens:
+ *   @import "@sunglint/tailwind/theme.css";
+ */
+
+@theme {
+  /* Theme family slots */
+  --theme-base: zinc;
+  --theme-accent: blue;
+  --theme-danger: red;
+  --theme-success: green;
+  --theme-warning: amber;
+
+  /* Cross-platform CJK-friendly font stacks */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Surfaces & chrome */
+  --color-background: var(--color-zinc-50);
+  --color-surface: var(--color-white);
+  --color-panel: var(--color-zinc-100);
+  --color-border: var(--color-zinc-200);
+  --color-backdrop: color-mix(in srgb, var(--color-black) 30%, transparent);
+  --color-shadow: var(--color-black);
+
+  /* Typography */
+  --color-text: var(--color-zinc-900);
+  --color-muted-text: var(--color-zinc-500);
+  --color-disabled-text: var(--color-zinc-400);
+
+  /* Controls & tracks */
+  --color-control: var(--color-white);
+  --color-control-border: var(--color-zinc-300);
+  --color-track: var(--color-zinc-300);
+  --color-track-hover: var(--color-zinc-400);
+  --color-thumb: var(--color-white);
+  --color-focus-ring: var(--color-blue-500);
+  --color-selection: var(--color-blue-100);
+  --color-on-selection: var(--color-blue-800);
+  --color-highlight: var(--color-blue-50);
+
+  /* Sliding indicators */
+  --color-indicator: var(--color-white);
+  --color-indicator-border: var(--color-zinc-300);
+  --color-indicator-text: var(--color-zinc-950);
+
+  /* Brand & status */
+  --color-accent: var(--color-blue-600);
+  /* Stock values; the runtime theme derives hover and active from the fill, so overriding a fill carries them. */
+  --color-accent-hover: #124fd6;
+  --color-accent-active: #0f43b5;
+  --color-on-accent: var(--color-white);
+  --color-danger: var(--color-red-600);
+  --color-danger-hover: #c40009;
+  --color-danger-active: #a60008;
+  --color-on-danger: var(--color-white);
+  --color-success: var(--color-green-600);
+  --color-warning: var(--color-amber-600);
+
+  /* Polarity-inverted state scrims & glass */
+  --color-state-hover: color-mix(in srgb, var(--color-black) 5%, transparent);
+  --color-state-active: color-mix(in srgb, var(--color-black) 11%, transparent);
+  --color-glass-tint: color-mix(in srgb, var(--color-white) 18%, transparent);
+  --color-glass-border: color-mix(in srgb, var(--color-white) 24%, transparent);
+
+  /* Elevation ladder (s0 brightest -> s9 darkest in light mode) */
+  --color-s0: var(--color-white);
+  --color-s1: var(--color-zinc-50);
+  --color-s2: var(--color-zinc-100);
+  --color-s3: var(--color-zinc-200);
+  --color-s4: var(--color-zinc-300);
+  --color-s5: var(--color-zinc-400);
+  --color-s6: var(--color-zinc-500);
+  --color-s7: var(--color-zinc-600);
+  --color-s8: var(--color-zinc-800);
+  --color-s9: var(--color-zinc-900);
+
+  /* Code syntax */
+  --color-code-keyword: var(--color-violet-600);
+  --color-code-string: var(--color-green-700);
+  --color-code-number: var(--color-orange-600);
+  --color-code-comment: var(--color-zinc-400);
+  --color-code-tag: var(--color-cyan-700);
+}
+
+:root[data-theme="dark"],
+.dark {
+  /* Surfaces & chrome */
+  --color-background: var(--color-zinc-950);
+  --color-surface: var(--color-zinc-900);
+  --color-panel: var(--color-zinc-800);
+  --color-border: var(--color-zinc-800);
+  --color-backdrop: color-mix(in srgb, var(--color-black) 55%, transparent);
+  --color-shadow: var(--color-black);
+
+  /* Typography (disabled-text >= #71717a for legibility) */
+  --color-text: var(--color-zinc-50);
+  --color-muted-text: var(--color-zinc-400);
+  --color-disabled-text: var(--color-zinc-500);
+
+  /* Controls & tracks */
+  --color-control: var(--color-zinc-900);
+  --color-control-border: var(--color-zinc-700);
+  --color-track: var(--color-zinc-700);
+  --color-track-hover: var(--color-zinc-600);
+  --color-thumb: var(--color-white);
+  --color-focus-ring: var(--color-blue-400);
+  --color-selection: var(--color-blue-900);
+  --color-on-selection: var(--color-blue-200);
+  --color-highlight: var(--color-blue-950);
+
+  /* Sliding indicators */
+  --color-indicator: var(--color-zinc-800);
+  --color-indicator-border: var(--color-zinc-700);
+  --color-indicator-text: var(--color-white);
+
+  /* Brand & status */
+  --color-accent: var(--color-blue-500);
+  /* Stock values; the runtime theme derives hover and active from the fill, so overriding a fill carries them. */
+  --color-accent-hover: #4b92ff;
+  --color-accent-active: #66a3ff;
+  --color-on-accent: var(--color-zinc-950);
+  --color-danger: var(--color-red-500);
+  --color-danger-hover: #fc4c54;
+  --color-danger-active: #fc676e;
+  --color-on-danger: var(--color-zinc-950);
+  --color-success: var(--color-green-500);
+  --color-warning: var(--color-amber-500);
+
+  /* Polarity-inverted state scrims & glass */
+  --color-state-hover: color-mix(in srgb, var(--color-white) 7%, transparent);
+  --color-state-active: color-mix(in srgb, var(--color-white) 12%, transparent);
+  --color-glass-tint: color-mix(in srgb, var(--color-zinc-900) 24%, transparent);
+  --color-glass-border: color-mix(in srgb, var(--color-white) 12%, transparent);
+
+  /* Elevation ladder (s0 deepest -> s9 brightest in dark mode) */
+  --color-s0: var(--color-zinc-950);
+  --color-s1: var(--color-zinc-900);
+  --color-s2: var(--color-zinc-800);
+  --color-s3: var(--color-zinc-700);
+  --color-s4: var(--color-zinc-600);
+  --color-s5: var(--color-zinc-500);
+  --color-s6: var(--color-zinc-400);
+  --color-s7: var(--color-zinc-300);
+  --color-s8: var(--color-zinc-200);
+  --color-s9: var(--color-zinc-50);
+
+  /* Code syntax */
+  --color-code-keyword: var(--color-violet-400);
+  --color-code-string: var(--color-green-400);
+  --color-code-number: var(--color-orange-400);
+  --color-code-comment: var(--color-zinc-500);
+  --color-code-tag: var(--color-cyan-400);
+}
+
+/* Horizontal Z=0 workspace region presets (zero shadow, hairline-tiled attention ladder) */
+@utility region-focal {
+  @apply bg-s0 dark:bg-s1;
+}
+
+@utility region-dock {
+  @apply bg-s1 dark:bg-s1;
+}
+
+@utility region-aux {
+  @apply bg-s2 dark:bg-s0;
+}
+
+@utility region-shelf {
+  @apply bg-s2 dark:bg-s0;
+}
+
+@utility region-well {
+  @apply bg-s3 dark:bg-black;
+}
+
+@utility region-chrome {
+  @apply bg-s2 dark:bg-s0;
+}
+
+@utility region-ground {
+  @apply bg-s3 dark:bg-black;
+}
+
+@utility region-darkroom {
+  @apply bg-s9 dark:bg-black;
+}
+
+/* Vertical solid surface elevation presets (zero backdrop cost) */
+@utility surface-base {
+  @apply bg-s0;
+}
+
+@utility surface-card {
+  @apply bg-s1 border border-border rounded-xl;
+}
+
+@utility surface-raised {
+  @apply bg-s2 border border-border rounded-xl shadow-sm;
+}
+
+@utility surface-floating {
+  @apply bg-s0 dark:bg-s3 border border-border rounded-2xl shadow-lg;
+}
+
+@utility surface-recessed {
+  @apply bg-s2 dark:bg-s0 border border-border rounded-lg;
+}
+
+/* Pure Liquid Glass optical backdrop presets (no forced border/radius/shadow; usable on any box host & <Overlay>) */
+@utility backdrop-glass {
+  --sunglint-backdrop: "glass";
+  --sunglint-effect-blur: 5;
+  --sunglint-effect-refraction: 18;
+  --sunglint-effect-vibrancy: 1.38;
+  --sunglint-effect-rim: 0.95;
+  --sunglint-effect-tint: var(--color-glass-tint);
+}
+
+@utility backdrop-glass-subtle {
+  --sunglint-backdrop: "glass";
+  --sunglint-effect-blur: 3;
+  --sunglint-effect-refraction: 10;
+  --sunglint-effect-vibrancy: 1.25;
+  --sunglint-effect-rim: 0.78;
+  --sunglint-effect-tint: var(--color-glass-tint);
+}
+
+@utility backdrop-glass-prominent {
+  --sunglint-backdrop: "glass";
+  --sunglint-effect-blur: 10;
+  --sunglint-effect-refraction: 24;
+  --sunglint-effect-vibrancy: 1.45;
+  --sunglint-effect-rim: 1;
+  --sunglint-effect-tint: var(--color-glass-tint);
+}
+
+@utility backdrop-glass-floating {
+  --sunglint-backdrop: "glass";
+  --sunglint-effect-blur: 9;
+  --sunglint-effect-refraction: 20;
+  --sunglint-effect-vibrancy: 1.4;
+  --sunglint-effect-rim: 0.96;
+  --sunglint-effect-tint: var(--color-glass-tint);
+}
+
+/* Atomic optical backdrop field modifiers (composable overrides on top of any backdrop preset; blur uses native backdrop-blur-*) */
+@utility backdrop-refract-* {
+  --sunglint-effect-refraction: --value(number, [number], [*]);
+}
+
+@utility backdrop-vibrancy-* {
+  --sunglint-effect-vibrancy: --value(number, [number], [percentage], [*]);
+}
+
+@utility backdrop-rim-* {
+  --sunglint-effect-rim: --value(number, [number], [percentage], [*]);
+}
+
+@utility backdrop-tint-* {
+  --sunglint-effect-tint: --value(--color-*, [color], "transparent", [*]);
+  --sunglint-effect-tint-alpha: --modifier(number, [percentage]);
+}
+
+@utility backdrop-spot-x-* {
+  --sunglint-effect-spot-x: --value(number, [number], [percentage], [*]);
+}
+
+@utility backdrop-spot-y-* {
+  --sunglint-effect-spot-y: --value(number, [number], [percentage], [*]);
+}
+
+@utility backdrop-spot-intensity-* {
+  --sunglint-effect-spot-intensity: --value(number, [number], [percentage], [*]);
+}

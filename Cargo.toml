@@ -1,0 +1,17 @@
+[workspace]
+members = [
+    "packages/ui/crates/scene-core",
+    "packages/ui/crates/text-core",
+    "packages/ui/crates/vector",
+    "packages/native/crates/napi-common",
+    "packages/native/crates/host-common",
+    "packages/native/crates/scene-addon",
+    "packages/native/crates/plugin-sdk",
+    "packages/native/crates/shader-tool",
+    "packages/native/crates/hal",
+    "packages/native/crates/macos",
+    "packages/native/crates/windows",
+    "packages/native/crates/linux",
+]
+default-members = ["packages/native/crates/shader-tool"]
+resolver = "3"

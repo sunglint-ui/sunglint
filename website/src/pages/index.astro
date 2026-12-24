@@ -1,0 +1,324 @@
+---
+import "../styles/tokens.css"
+import SiteHeader from "../components/SiteHeader.astro"
+import { SITE_URL } from "../lib/site-meta"
+---
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sunglint — GPU-Rendered UI for Web and Desktop</title>
+    <meta
+      name="description"
+      content="Deterministic GPU scene graph, Setup-once fine-grained TSX reactivity, and compile-time Tailwind CSS v4 for Web and Desktop."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:image" content={`${SITE_URL}/social-card.png`} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="alternate" type="text/plain" title="LLMs.txt" href="/llms.txt" />
+    <script is:inline>
+      (() => {
+        const storedTheme = localStorage.getItem("starlight-theme")
+        const theme = storedTheme === "light" || storedTheme === "dark"
+          ? storedTheme
+          : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
+        document.documentElement.dataset.theme = theme
+      })()
+    </script>
+    <script type="module" src="/sunglint-design-bootstrap.js"></script>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: var(--sl-color-bg);
+        color: var(--sl-color-white);
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: inherit; text-decoration: none; }
+
+      .sunglint-page {
+        height: 100dvh;
+        min-height: 640px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .sunglint-header-bar {
+        flex: 0 0 auto;
+        width: 100%;
+        border-bottom: 1px solid var(--sl-color-hairline);
+        background: var(--sl-color-bg);
+      }
+
+      .sunglint-header-inner {
+        max-width: 1440px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+
+      .sunglint-page-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        max-width: 1440px;
+        margin: 0 auto;
+        padding: 0 20px 16px;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .sunglint-hero-bar {
+        flex: 0 0 auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 24px;
+        padding: 14px 0 12px;
+      }
+
+      .sunglint-hero-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+        flex: 1 1 380px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(1.18rem, 1.9vw, 1.45rem);
+        line-height: 1.2;
+        letter-spacing: -0.025em;
+      }
+
+      .sunglint-lead {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.45;
+        color: var(--sl-color-gray-3);
+      }
+
+      .sunglint-hero-controls {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .sunglint-perf-readout {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 33px;
+        padding: 0 10px;
+        border-radius: 9px;
+        border: 1px solid var(--sl-color-hairline);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--sl-color-gray-3);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .sunglint-perf-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--ctx-success);
+      }
+
+      .sunglint-perf-backend {
+        color: var(--sl-color-white);
+        font-weight: 600;
+      }
+
+      .sunglint-perf-sep {
+        opacity: 0.4;
+      }
+
+      .sunglint-perf-fps {
+        min-width: 40px;
+        text-align: right;
+      }
+
+      .sunglint-action-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 33px;
+        padding: 0 11px;
+        border-radius: 9px;
+        border: 1px solid var(--sl-color-hairline);
+        background: transparent;
+        color: var(--sl-color-white);
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+
+      .sunglint-action-btn:hover,
+      .sunglint-action-btn[data-phase="hovered"] {
+        border-color: var(--sl-color-gray-4);
+        background: var(--sl-color-gray-6);
+      }
+
+      .sunglint-action-btn[aria-pressed="true"] {
+        background: var(--ctx-indicator);
+        border-color: var(--ctx-indicator-border);
+        color: var(--ctx-indicator-text);
+      }
+
+      .sunglint-action-btn .fs-icon-exit { display: none; }
+      .sunglint-action-btn[aria-pressed="true"] .fs-icon-enter { display: none; }
+      .sunglint-action-btn[aria-pressed="true"] .fs-icon-exit { display: block; }
+
+      .sunglint-stage {
+        flex: 1 1 auto;
+        min-height: 460px;
+        width: 100%;
+        border-radius: 12px;
+        overflow: hidden;
+        border: 1px solid var(--sl-color-hairline);
+        background: var(--sl-color-gray-6);
+        position: relative;
+      }
+
+      .sunglint-stage-loading {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        color: var(--sl-color-gray-3);
+      }
+
+      @media (max-width: 720px) {
+        .sunglint-page-body {
+          padding: 0 12px 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sunglint-page">
+      <header class="sunglint-header-bar">
+        <div class="sunglint-header-inner">
+          <SiteHeader activePath="/" />
+        </div>
+      </header>
+
+      <div class="sunglint-page-body">
+        <section class="sunglint-hero-bar">
+          <div class="sunglint-hero-copy">
+            <h1>GPU-rendered UI in Setup-once TSX and Tailwind.</h1>
+            <p class="sunglint-lead">
+              One GPU scene graph across macOS, Windows, Linux, and Web—drag the window, drop any <code>.md</code> file, or try the OS menu bar, tray, and notifications.
+            </p>
+          </div>
+
+          <div class="sunglint-hero-controls">
+            <div class="sunglint-perf-readout" aria-label="Renderer backend and frame rate">
+              <span class="sunglint-perf-dot" aria-hidden="true"></span>
+              <span id="perf-backend" class="sunglint-perf-backend">WebGPU</span>
+              <span class="sunglint-perf-sep" aria-hidden="true">·</span>
+              <span id="perf-fps" class="sunglint-perf-fps">Idle</span>
+            </div>
+
+            <div class="sunglint-segmented" data-sunglint-tabs="os" role="tablist" aria-label="Operating system preview">
+              <button type="button" role="tab" data-os="macos" aria-selected="true">macOS</button>
+              <button type="button" role="tab" data-os="windows" aria-selected="false">Windows</button>
+              <button type="button" role="tab" data-os="linux" aria-selected="false">Linux</button>
+            </div>
+
+            <button id="fullscreen-toggle" class="sunglint-action-btn" type="button" data-sunglint-pressable aria-pressed="false" title="Enter fullscreen">
+              <svg class="fs-icon-enter" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
+              </svg>
+              <svg class="fs-icon-exit" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5" />
+              </svg>
+              <span id="fullscreen-label">Fullscreen</span>
+            </button>
+          </div>
+        </section>
+
+        <div id="sunglint-desktop-stage" class="sunglint-stage" aria-label="Sunglint Desktop OS Showcase">
+          <div class="sunglint-stage-loading">Starting simulated desktop &amp; WebGPU canvas…</div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module">
+      const stage = document.getElementById("sunglint-desktop-stage")
+      const osTablist = document.querySelector('[data-sunglint-tabs="os"]')
+      const osTabs = Array.from(document.querySelectorAll('[data-sunglint-tabs="os"] [role="tab"]'))
+      const backendEl = document.getElementById("perf-backend")
+      const fpsEl = document.getElementById("perf-fps")
+      const fullscreenBtn = document.getElementById("fullscreen-toggle")
+      const fullscreenLabel = document.getElementById("fullscreen-label")
+
+      function formatBackend(raw) {
+        const lower = String(raw || "").toLowerCase()
+        if (lower.includes("webgpu")) return "WebGPU"
+        if (lower.includes("webgl")) return "WebGL2"
+        return raw || "WebGPU"
+      }
+
+      function syncTabs(active) {
+        for (const tab of osTabs) {
+          tab.setAttribute("aria-selected", tab.dataset.os === active ? "true" : "false")
+        }
+        osTablist?.dispatchEvent(new CustomEvent("sunglint:tab-sync", { detail: { value: active } }))
+      }
+
+      function syncFullscreen(active) {
+        if (!fullscreenBtn) return
+        fullscreenBtn.setAttribute("aria-pressed", active ? "true" : "false")
+        fullscreenBtn.title = active ? "Exit fullscreen (Esc)" : "Enter fullscreen"
+        if (fullscreenLabel) fullscreenLabel.textContent = active ? "Exit" : "Fullscreen"
+      }
+
+      if (stage instanceof HTMLElement) {
+        const { mountDesktopShowcase } = await import("/sdk/desktop-showcase.js")
+        const handle = mountDesktopShowcase(stage, {
+          onPlatformChange: syncTabs,
+          onFullscreenChange: syncFullscreen,
+          onTelemetry: ({ backend, fps }) => {
+            if (backendEl) backendEl.textContent = formatBackend(backend)
+            if (fpsEl) fpsEl.textContent = fps > 0 ? `${Math.round(fps)} fps` : "Idle"
+          },
+        })
+        syncTabs(handle.getPlatform())
+        syncFullscreen(handle.isFullscreen())
+
+        fullscreenBtn?.addEventListener("click", () => {
+          void handle.toggleFullscreen()
+        })
+
+        osTablist?.addEventListener("sunglint:tab-change", event => {
+          const next = event?.detail?.value
+          if (next === "macos" || next === "windows" || next === "linux") {
+            handle.setPlatform(next)
+          }
+        })
+
+        for (const tab of osTabs) {
+          tab.addEventListener("click", () => {
+            const next = tab.dataset.os
+            if (next === "macos" || next === "windows" || next === "linux") {
+              handle.setPlatform(next)
+              syncTabs(next)
+            }
+          })
+        }
+      }
+    </script>
+  </body>
+</html>

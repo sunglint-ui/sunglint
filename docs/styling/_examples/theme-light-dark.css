@@ -1,0 +1,27 @@
+@theme {
+  --theme-base: zinc;
+  --theme-accent: brand;
+
+  /* Declare one step and Sunglint synthesizes 50–950 via OKLCH */
+  --color-brand-500: #b4541a;
+
+  /* Semantic roles accept token links or direct CSS colors */
+  --color-background: #f3f1ec;
+  --color-surface: #ffffff;
+  --color-panel: var(--color-zinc-100);
+  --color-accent: var(--color-brand-500);
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  /* Custom 3D perspective token usable via `perspective-card` */
+  --perspective-card: 900px;
+}
+
+:root[data-theme="dark"] {
+  --color-background: #09090b;
+  --color-surface: #18181b;
+  --color-panel: #27272a;
+}

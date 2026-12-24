@@ -1,0 +1,29 @@
+{
+  "name": "@sunglint/website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:sdk": "bun ./scripts/build-sdk.ts",
+    "dev": "rm -rf .astro/data-store.json node_modules/.astro/data-store.json && bun run build:sdk --sourcemap && ASTRO_TELEMETRY_DISABLED=1 astro dev",
+    "build": "rm -rf .astro/data-store.json node_modules/.astro/data-store.json && bun run build:sdk && ASTRO_TELEMETRY_DISABLED=1 astro build",
+    "preview": "ASTRO_TELEMETRY_DISABLED=1 astro preview",
+    "verify": "bun ./scripts/verify-snippets.ts",
+    "check": "ASTRO_TELEMETRY_DISABLED=1 astro sync && tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.34.3",
+    "astro": "^5.7.13"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.4",
+    "@sunglint/components": "link:../packages/components",
+    "@sunglint/tailwind": "link:../packages/tailwind",
+    "@sunglint/testing": "link:../packages/testing",
+    "@sunglint/ui": "link:../packages/ui",
+    "@sunglint/web": "link:../packages/web",
+    "@types/node": "26.6.6",
+    "@webgpu/types": "0.1.74",
+    "typescript": "7.0.2"
+  }
+}

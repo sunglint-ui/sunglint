@@ -1,0 +1,37 @@
+{
+  "name": "@sunglint/example-player",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sunglint": {
+    "name": "SunglintPlayer",
+    "executable": "SunglintPlayer",
+    "icon": "../../assets/png/sunglint-app-icon.png"
+  },
+  "exports": {
+    ".": "./src/app.tsx",
+    "./web": "./src/web.tsx",
+    "./desktop": "./src/desktop.tsx"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test",
+    "dev:macos": "bun ../../packages/cli/src/cli.mjs dev --macos",
+    "build:macos": "bun ../../packages/cli/src/cli.mjs build --macos",
+    "build:windows": "bun ../../packages/cli/src/cli.mjs build --windows"
+  },
+  "dependencies": {
+    "@sunglint/components": "workspace:*",
+    "@sunglint/native": "workspace:*",
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*",
+    "@sunglint/web": "workspace:*"
+  },
+  "devDependencies": {
+    "@sunglint/testing": "workspace:*",
+    "@types/node": "26.6.6",
+    "@webgpu/types": "0.1.74",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

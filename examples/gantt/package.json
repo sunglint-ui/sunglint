@@ -1,0 +1,27 @@
+{
+  "name": "@sunglint/example-gantt",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/app.tsx",
+    "./web": "./src/web.tsx",
+    "./desktop": "./src/desktop.tsx"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@sunglint/components": "workspace:*",
+    "@sunglint/native": "workspace:*",
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*",
+    "@sunglint/web": "workspace:*"
+  },
+  "devDependencies": {
+    "@sunglint/testing": "workspace:*",
+    "@types/node": "26.6.6",
+    "@webgpu/types": "0.1.74",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "name": "@sunglint/live",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Sandboxed <sunglint-live> custom element and generative UI runtime for live Sunglint previews on the web.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/live"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "live-preview", "custom-element", "webgpu", "webgl2"],
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./profiles": "./src/profiles.ts",
+    "./web": "./src/web.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+      "./profiles": { "types": "./dist/profiles.d.ts", "import": "./dist/profiles.js" },
+      "./web": { "types": "./dist/web.d.ts", "import": "./dist/web.js" }
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test",
+    "build:component-table": "bun ./scripts/build-component-table.ts",
+    "build:sdk": "bun ./scripts/build-sdk.ts"
+  },
+  "dependencies": {
+    "@sunglint/compiler": "workspace:*",
+    "@sunglint/components": "workspace:*",
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*",
+    "@sunglint/web": "workspace:*",
+    "lucide": "1.90.0",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm-table": "2.0.1",
+    "mdast-util-gfm-task-list-item": "2.0.1",
+    "micromark-extension-gfm-table": "2.1.2",
+    "micromark-extension-gfm-task-list-item": "2.1.0"
+  },
+  "devDependencies": {
+    "@babel/parser": "8.1.0",
+    "@babel/types": "8.1.0",
+    "@sunglint/testing": "workspace:*",
+    "@types/node": "26.6.6",
+    "@webgpu/types": "0.1.74",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

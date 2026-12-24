@@ -1,0 +1,4 @@
+# Only content-hashed files may skip revalidation. Every other file keeps Cloudflare's default
+# (max-age=0, must-revalidate), because an outdated entry would request chunks a new deploy removed.
+/sdk/chunks/*
+  Cache-Control: public, max-age=31536000, immutable

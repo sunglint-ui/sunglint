@@ -1,0 +1,33 @@
+{
+  "name": "create-sunglint",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Scaffold a new Sunglint web and desktop application with `bun create sunglint`.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/create-sunglint"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "create-sunglint", "scaffolder", "template", "gpu-ui"],
+  "type": "module",
+  "files": [
+    "src"
+  ],
+  "bin": {
+    "create-sunglint": "./src/cli.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@sunglint/cli": "workspace:*"
+  }
+}

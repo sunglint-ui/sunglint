@@ -1,0 +1,12 @@
+---
+import config from "virtual:starlight/user-config"
+import Search from "virtual:starlight/components/Search"
+import SiteHeader from "./SiteHeader.astro"
+
+const shouldRenderSearch =
+  config.pagefind || config.components.Search !== "@astrojs/starlight/components/Search.astro"
+---
+
+<SiteHeader activePath={Astro.url.pathname} inDocs={true}>
+  {shouldRenderSearch && <Search slot="search" />}
+</SiteHeader>

@@ -1,0 +1,76 @@
+{
+  "name": "@sunglint/ui",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Core Sunglint runtime: Setup-once fine-grained signals, two-pass GPU layout, primitives, transitions, gestures, and routing.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/ui"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "gpu-ui", "tsx", "signals", "layout", "webgpu", "desktop"],
+  "type": "module",
+  "files": [
+    "dist",
+    "wasm",
+    "licenses",
+    "crates/vector/THIRD-PARTY-LICENSES.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./application": "./src/application.ts",
+    "./compiler-runtime": "./src/compiler-runtime.ts",
+    "./host": "./src/host.ts",
+    "./host/vector-mesh": "./src/host-vector-mesh.ts",
+    "./internal/class-token": "./src/runtime/class-token.ts",
+    "./internal/host-primitives": "./src/host-primitives.ts",
+    "./jsx-runtime": { "types": "./src/jsx-types.d.ts" },
+    "./jsx-dev-runtime": { "types": "./src/jsx-types.d.ts" },
+    "./vite": "./src/vite.ts",
+    "./wasm": "./wasm/sunglint-scene-core.wasm"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+      "./application": { "types": "./dist/application.d.ts", "import": "./dist/application.js" },
+      "./compiler-runtime": { "types": "./dist/compiler-runtime.d.ts", "import": "./dist/compiler-runtime.js" },
+      "./host": { "types": "./dist/host.d.ts", "import": "./dist/host.js" },
+      "./host/vector-mesh": { "types": "./dist/host-vector-mesh.d.ts", "import": "./dist/host-vector-mesh.js" },
+      "./internal/class-token": { "types": "./dist/runtime/class-token.d.ts", "import": "./dist/runtime/class-token.js" },
+      "./internal/host-primitives": { "types": "./dist/host-primitives.d.ts", "import": "./dist/host-primitives.js" },
+      "./jsx-runtime": { "types": "./dist/jsx-types.d.ts" },
+      "./jsx-dev-runtime": { "types": "./dist/jsx-types.d.ts" },
+      "./vite": { "types": "./dist/vite.d.ts", "import": "./dist/vite.js" },
+      "./wasm": "./wasm/sunglint-scene-core.wasm"
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json && tsc -p tsconfig.formal.json",
+    "build:wasm": "sh -c 'dir=\"${CARGO_TARGET_DIR:-../../dist/.native-build/rust-target}\"; CARGO_TARGET_DIR=\"$dir\" cargo build --locked --manifest-path ../../Cargo.toml -p sunglint-scene-core --target wasm32-unknown-unknown --release && mkdir -p wasm && cp \"$dir/wasm32-unknown-unknown/release/sunglint_scene_core.wasm\" wasm/sunglint-scene-core.wasm'",
+    "test:ablation": "SUNGLINT_ABLATION_REPORT=1 bun test --isolate ./test/formal ../web/test/formal ../native/test/formal -t 'exhaustive BFS'"
+  },
+  "dependencies": {
+    "bidi-js": "1.1.0",
+    "saxes": "6.0.0",
+    "svg-pathdata": "9.0.0"
+  },
+  "peerDependencies": {
+    "vite": "^8.3.6"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

@@ -1,0 +1,115 @@
+---
+import ThemeToggle from "./ThemeToggle.astro"
+import { REPO_URL } from "../lib/site-meta"
+
+interface Props {
+  activePath?: string
+  inDocs?: boolean
+}
+
+const { activePath = "/", inDocs = false } = Astro.props
+const isComponents = activePath.startsWith("/docs/components")
+const isDocs = activePath.startsWith("/docs") && !isComponents
+---
+
+<div class:list={["sunglint-site-header", inDocs && "sunglint-site-header--docs"]}>
+  <a href="/" class="sunglint-brand" data-sunglint-pressable>
+    <img class="sunglint-brand-mark" src="/favicon.svg" alt="" width="24" height="24" />
+    <span>Sunglint</span>
+  </a>
+
+  <div class="sunglint-header-right">
+    <slot name="search" />
+    <nav class="sunglint-nav" aria-label="Primary navigation">
+      <a href="/docs/" class:list={["sunglint-nav-link", isDocs && "is-active"]} aria-current={isDocs ? "page" : undefined} data-sunglint-pressable>
+        Docs
+      </a>
+      <a href="/docs/components/" class:list={["sunglint-nav-link", isComponents && "is-active"]} aria-current={isComponents ? "page" : undefined} data-sunglint-pressable>
+        Components
+      </a>
+      <a href={REPO_URL} class="sunglint-nav-link" target="_blank" rel="noopener noreferrer" data-sunglint-pressable>
+        GitHub
+      </a>
+    </nav>
+    <ThemeToggle class="sunglint-header-toggle" />
+  </div>
+</div>
+
+<style is:global>
+  .sunglint-site-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    width: 100%;
+    height: var(--sunglint-nav-height);
+    color: var(--sl-color-white);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  .sunglint-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+    color: var(--sl-color-white);
+    text-decoration: none;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  .sunglint-brand-mark {
+    display: block;
+    flex: 0 0 auto;
+  }
+
+  .sunglint-brand:hover {
+    color: var(--sl-color-white);
+  }
+
+  .sunglint-header-right {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    min-width: 0;
+  }
+
+  .sunglint-nav {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .sunglint-nav-link {
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: color 120ms ease;
+  }
+
+  .sunglint-nav-link:hover,
+  .sunglint-nav-link[data-phase="hovered"] {
+    color: var(--sl-color-white);
+  }
+
+  .sunglint-nav-link.is-active {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+
+  @media (max-width: 49.999rem) {
+    .sunglint-site-header--docs .sunglint-nav,
+    .sunglint-site-header--docs .sunglint-header-toggle {
+      display: none;
+    }
+
+    .sunglint-site-header--docs .sunglint-header-right {
+      gap: 10px;
+    }
+  }
+</style>

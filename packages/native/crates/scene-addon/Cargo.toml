@@ -1,0 +1,13 @@
+[package]
+name = "sunglint-scene-addon"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sunglint-host-common = { path = "../host-common" }
+napi-sys = { version = "3.4.1", default-features = false, features = ["dyn-symbols", "napi8"] }

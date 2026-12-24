@@ -1,0 +1,21 @@
+<script type="module">
+  import { registerSunglintLiveElement } from "@sunglint/live/web"
+  registerSunglintLiveElement()
+</script>
+
+<sunglint-live mode="split" profile="docs" title="Counter">
+  <script type="text/tsx">
+    import { Row, Text, createSignal } from "@sunglint/ui"
+    import { Button } from "@sunglint/components"
+
+    export default function Counter() {
+      const [n, setN] = createSignal(0)
+      return (
+        <Row class="items-center gap-3">
+          <Button onPress={() => setN(v => v + 1)}>{`Count: ${n()}`}</Button>
+          <Text text="Live compiled in-browser" class="text-xs text-muted-text" />
+        </Row>
+      )
+    }
+  </script>
+</sunglint-live>

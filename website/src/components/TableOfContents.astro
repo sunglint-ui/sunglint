@@ -1,0 +1,37 @@
+---
+import Default from "@astrojs/starlight/components/TableOfContents.astro"
+
+const { pagination } = Astro.locals.starlightRoute
+const hasPagination = Boolean(pagination.prev || pagination.next)
+---
+
+<div class="sunglint-floating-toc">
+  <Default {...Astro.props} />
+  {hasPagination && (
+    <nav class="sunglint-toc-pager" aria-label="Page navigation">
+      {pagination.prev ? (
+        <a class="sunglint-toc-pager-link prev" href={pagination.prev.href} title={pagination.prev.label}>
+          <span class="arrow" aria-hidden="true">&lsaquo;</span>
+          <span class="label">{pagination.prev.label}</span>
+        </a>
+      ) : (
+        <span class="sunglint-toc-pager-link prev disabled" aria-disabled="true">
+          <span class="arrow" aria-hidden="true">&lsaquo;</span>
+          <span class="label">Start</span>
+        </span>
+      )}
+      <span class="sunglint-toc-pager-sep" aria-hidden="true">|</span>
+      {pagination.next ? (
+        <a class="sunglint-toc-pager-link next" href={pagination.next.href} title={pagination.next.label}>
+          <span class="label">{pagination.next.label}</span>
+          <span class="arrow" aria-hidden="true">&rsaquo;</span>
+        </a>
+      ) : (
+        <span class="sunglint-toc-pager-link next disabled" aria-disabled="true">
+          <span class="label">End</span>
+          <span class="arrow" aria-hidden="true">&rsaquo;</span>
+        </span>
+      )}
+    </nav>
+  )}
+</div>

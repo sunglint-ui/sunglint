@@ -1,0 +1,4 @@
+/*
+ * Canonical Sunglint theme & surface utility baseline (re-exported from @sunglint/tailwind).
+ */
+@import "@sunglint/tailwind/theme.css";

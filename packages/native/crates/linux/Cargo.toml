@@ -1,0 +1,38 @@
+[package]
+name = "sunglint-linux"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+moxcms = "0.8"
+sunglint-host-common = { path = "../host-common" }
+sunglint-text-core = { path = "../../../ui/crates/text-core" }
+unicode-bidi = "0.3.18"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
+unicode-segmentation = "1.12"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0" }
+freetype-sys = "0.24"
+harfbuzz-sys = { version = "0.8", default-features = false }
+libloading = "0.9"
+sunglint-napi-common = { path = "../napi-common" }
+napi-sys = { version = "3.4.1", default-features = false, features = ["dyn-symbols", "napi8"] }
+rustix = { version = "1.1", features = ["event", "fs", "pipe"] }
+serde = "1"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-cursor = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon = "0.9"
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols-misc = { version = "0.3", features = ["client"] }

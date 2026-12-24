@@ -1,0 +1,48 @@
+{
+  "name": "@sunglint/web",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Browser WebGPU and WebGL 2 GPU renderer host for Sunglint applications and embeddable widgets.",
+  "license": "MIT",
+  "homepage": "https://sunglint.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunglint-ui/sunglint.git",
+    "directory": "packages/web"
+  },
+  "bugs": {
+    "url": "https://github.com/sunglint-ui/sunglint/issues"
+  },
+  "keywords": ["sunglint", "webgpu", "webgl2", "canvas", "gpu-ui"],
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./embed": "./src/host/embed.ts",
+    "./webgl2-shaders": "./src/render/webgl2-shaders.ts",
+    "./scene-wasm": "./src/scene-wasm.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+      "./embed": { "types": "./dist/host/embed.d.ts", "import": "./dist/host/embed.js" },
+      "./webgl2-shaders": { "types": "./dist/render/webgl2-shaders.d.ts", "import": "./dist/render/webgl2-shaders.js" },
+      "./scene-wasm": { "types": "./dist/scene-wasm.d.ts", "import": "./dist/scene-wasm.js" }
+    }
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "build:wasm": "bun run --cwd ../ui build:wasm"
+  },
+  "dependencies": {
+    "@sunglint/tailwind": "workspace:*",
+    "@sunglint/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@webgpu/types": "0.1.74",
+    "typescript": "7.0.2"
+  }
+}
