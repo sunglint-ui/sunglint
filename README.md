@@ -1,7 +1,3 @@
-
-
-
-
 <!-- This file also ships in the npm packages, so images and links use absolute URLs. -->
 <p align="center">
   <img src="https://raw.githubusercontent.com/sunglint-ui/sunglint/main/assets/svg/sunglint.svg" alt="" width="96" height="96" />
@@ -20,13 +16,17 @@
   <a href="https://github.com/sunglint-ui/sunglint/blob/main/CONTRIBUTING.md">Contributing</a>
 </p>
 
-<!-- VIDEO: replace VIDEO_URL and add the clip at assets/demo.webp, then uncomment.
 <p align="center">
-  <a href="VIDEO_URL">
-    <img src="https://github.com/user-attachments/assets/e8df865e-03db-4922-8332-1951844543e4" alt="One Sunglint app running side by side in a browser and a macOS window. Click to watch the full video." width="800" />
-  </a>
+  <img src="https://raw.githubusercontent.com/sunglint-ui/sunglint/main/assets/demo.webp" alt="A Sunglint code editor: typing in a file, a Markdown preview, a graph of Git branches and a side-by-side diff." width="800" />
 </p>
--->
+
+<!-- GitHub turns an address on a line of its own into a player. Opened directly, the address does not work for visitors. -->
+<details>
+<summary>Watch the full film (23 seconds, no sound)</summary>
+
+https://github.com/user-attachments/assets/e8df865e-03db-4922-8332-1951844543e4
+
+</details>
 
 Sunglint is a UI framework for TypeScript. It has its own layout, text and input handling, and it paints with WebGPU, WebGL 2, Metal or Direct3D 12 instead of the DOM. Desktop apps open real native windows, with no embedded browser.
 
