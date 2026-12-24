@@ -304,6 +304,8 @@ jobs:
     name: Publish GitHub Release & npm Packages
     needs: [build-packages, build-macos, build-windows, build-linux, verify-release]
     runs-on: ubuntu-latest
+    # Holds NPM_TOKEN.
+    environment: npm
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -313,6 +315,12 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+
+      # Also without publishing, so that a rehearsal finds a missing or expired token.
+      - name: Check the npm token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm whoami
 
       - name: Download prebuilt native artifacts
         uses: actions/download-artifact@v8
@@ -345,11 +353,6 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "NPM_TOKEN not configured; skipping npm publish."
-            exit 0
-          fi
-
           publish_pkg() {
             local dir="$1"
             local spec

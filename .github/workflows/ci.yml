@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  workflow_call: # reused as the first stage of deploy-website and release-native
+  workflow_call: # reused as the first stage of release-native
 
 permissions:
   contents: read
