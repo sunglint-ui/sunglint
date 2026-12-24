@@ -5,22 +5,6 @@
     "": {
       "name": "sunglint-workspace",
     },
-    "examples/chart": {
-      "name": "@sunglint/example-chart",
-      "dependencies": {
-        "@sunglint/components": "workspace:*",
-        "@sunglint/native": "workspace:*",
-        "@sunglint/tailwind": "workspace:*",
-        "@sunglint/ui": "workspace:*",
-        "@sunglint/web": "workspace:*",
-      },
-      "devDependencies": {
-        "@sunglint/testing": "workspace:*",
-        "@types/node": "26.6.6",
-        "@webgpu/types": "0.1.74",
-        "typescript": "7.0.2",
-      },
-    },
     "examples/editor": {
       "name": "@sunglint/example-editor",
       "version": "0.1.0",
@@ -49,22 +33,6 @@
         "@sunglint/ui": "workspace:*",
       },
       "devDependencies": {
-        "@types/node": "26.6.6",
-        "@webgpu/types": "0.1.74",
-        "typescript": "7.0.2",
-      },
-    },
-    "examples/gantt": {
-      "name": "@sunglint/example-gantt",
-      "dependencies": {
-        "@sunglint/components": "workspace:*",
-        "@sunglint/native": "workspace:*",
-        "@sunglint/tailwind": "workspace:*",
-        "@sunglint/ui": "workspace:*",
-        "@sunglint/web": "workspace:*",
-      },
-      "devDependencies": {
-        "@sunglint/testing": "workspace:*",
         "@types/node": "26.6.6",
         "@webgpu/types": "0.1.74",
         "typescript": "7.0.2",
@@ -384,13 +352,9 @@
 
     "@sunglint/components": ["@sunglint/components@workspace:packages/components"],
 
-    "@sunglint/example-chart": ["@sunglint/example-chart@workspace:examples/chart"],
-
     "@sunglint/example-editor": ["@sunglint/example-editor@workspace:examples/editor"],
 
     "@sunglint/example-film": ["@sunglint/example-film@workspace:examples/film"],
-
-    "@sunglint/example-gantt": ["@sunglint/example-gantt@workspace:examples/gantt"],
 
     "@sunglint/example-markdown": ["@sunglint/example-markdown@workspace:examples/markdown"],
 

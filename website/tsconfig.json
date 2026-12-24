@@ -31,8 +31,6 @@
       "@sunglint/native/audio": ["./../packages/native/src/audio.ts"],
       "@sunglint/native/updater": ["./../packages/native/src/updater.ts"],
       "lucide": ["./../packages/live/node_modules/lucide/dist/lucide.d.ts"],
-      "@sunglint/example-chart/web": ["./../examples/chart/src/web.tsx"],
-      "@sunglint/example-gantt/web": ["./../examples/gantt/src/web.tsx"],
       "@sunglint/example-markdown/web": ["./../examples/markdown/src/web.tsx"],
       "@sunglint/example-player/web": ["./../examples/player/src/web.tsx"],
       "@sunglint/example-shader-studio/web": ["./../examples/shader-studio/src/web.tsx"],

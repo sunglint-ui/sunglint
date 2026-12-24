@@ -7,8 +7,6 @@ import {
   type SimulatorThemeMode,
 } from "./desktop-simulator"
 import { createMarkdownDesktopApp } from "@sunglint/example-markdown/web"
-import { createTimeSeriesDesktopApp } from "@sunglint/example-chart/web"
-import { createGanttDesktopApp } from "@sunglint/example-gantt/web"
 import { createPlayerDesktopApp } from "@sunglint/example-player/web"
 import { createShaderStudioDesktopApp } from "@sunglint/example-shader-studio/web"
 import { createSystemMonitorTrayApp } from "@sunglint/example-sysmon/web"
@@ -54,8 +52,6 @@ export function mountDesktopShowcase(
     sceneWasm: options.sceneWasm ?? DEFAULT_SCENE_WASM_URL,
     apps: [
       createMarkdownDesktopApp(),
-      createTimeSeriesDesktopApp(),
-      createGanttDesktopApp(),
       createPlayerDesktopApp(),
       createShaderStudioDesktopApp(),
     ],

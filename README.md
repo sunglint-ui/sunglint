@@ -112,8 +112,6 @@ Tried it on Windows? [Tell us how it went](https://github.com/sunglint-ui/sungli
 | Example | What it shows |
 | --- | --- |
 | [Markdown](https://github.com/sunglint-ui/sunglint/tree/main/examples/markdown) | Split-pane editor with live preview, file drop and native menus |
-| [Gantt](https://github.com/sunglint-ui/sunglint/tree/main/examples/gantt) | Zoomable project timeline with dependencies |
-| [Chart](https://github.com/sunglint-ui/sunglint/tree/main/examples/chart) | Interactive time-series charts |
 | [Player](https://github.com/sunglint-ui/sunglint/tree/main/examples/player) | Video player |
 | [Shader Studio](https://github.com/sunglint-ui/sunglint/tree/main/examples/shader-studio) | Shader playground |
 | [System Monitor](https://github.com/sunglint-ui/sunglint/tree/main/examples/sysmon) | Tray popover with animated gauges, using simulated data |

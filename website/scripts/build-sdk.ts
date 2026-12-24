@@ -29,8 +29,6 @@ await build({
       { find: /^@sunglint\/components$/, replacement: resolve(repoRoot, "packages/components/src/index.ts") },
       { find: /^@sunglint\/desktop-simulator$/, replacement: resolve(websiteRoot, "src/desktop-simulator/index.ts") },
       { find: /^@sunglint\/example-markdown\/web$/, replacement: resolve(repoRoot, "examples/markdown/src/web.tsx") },
-      { find: /^@sunglint\/example-chart\/web$/, replacement: resolve(repoRoot, "examples/chart/src/web.tsx") },
-      { find: /^@sunglint\/example-gantt\/web$/, replacement: resolve(repoRoot, "examples/gantt/src/web.tsx") },
       { find: /^@sunglint\/example-player\/web$/, replacement: resolve(repoRoot, "examples/player/src/web.tsx") },
       { find: /^@sunglint\/example-shader-studio\/web$/, replacement: resolve(repoRoot, "examples/shader-studio/src/web.tsx") },
       { find: /^@sunglint\/example-sysmon\/web$/, replacement: resolve(repoRoot, "examples/sysmon/src/web.tsx") },

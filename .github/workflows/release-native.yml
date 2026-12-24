@@ -16,8 +16,7 @@ on:
         default: false
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 # Pipeline: ci -> build-* -> verify-release -> publish-release
 jobs:
@@ -304,8 +303,11 @@ jobs:
     name: Publish GitHub Release & npm Packages
     needs: [build-packages, build-macos, build-windows, build-linux, verify-release]
     runs-on: ubuntu-latest
-    # Holds NPM_TOKEN.
+    # The environment and this file's name are what npm trusts: `node scripts/publish-npm.mjs trust` tells it.
     environment: npm
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -313,14 +315,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
-
-      # Also without publishing, so that a rehearsal finds a missing or expired token.
-      - name: Check the npm token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm whoami
 
       - name: Download prebuilt native artifacts
         uses: actions/download-artifact@v8
@@ -340,6 +336,12 @@ jobs:
           cat dist/release-artifacts/*.sha256 | sort > dist/release-artifacts/SHA256SUMS.txt
           cat dist/release-artifacts/SHA256SUMS.txt
 
+      # Also without publishing, so that a rehearsal finds what npm would refuse.
+      - name: Check the packages against npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/publish-npm.mjs check
+
       - name: Attach prebuilt archives to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
@@ -352,36 +354,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          publish_pkg() {
-            local dir="$1"
-            local spec
-            spec=$(node -p "const p=require('./' + process.argv[1] + '/package.json'); p.name + '@' + p.version" "$dir")
-            if npm view "$spec" version >/dev/null 2>&1; then
-              echo "Already published: $spec (skipping)"
-              return 0
-            fi
-            echo "Publishing $spec from $dir"
-            (cd "$dir" && npm publish --access public --provenance)
-          }
-
-          # 1. Publish the optional platform packages first
-          for dir in dist/release-artifacts/npm/*; do
-            publish_pkg "$dir"
-          done
-
-          # 2. Publish core JS/TS packages in dependency order
-          for pkg in \
-            sunglint__ui \
-            sunglint__tailwind \
-            sunglint__compiler \
-            sunglint__components \
-            sunglint__web \
-            sunglint__testing \
-            sunglint__native \
-            sunglint__live \
-            sunglint__cli \
-            create-sunglint
-          do
-            publish_pkg "dist/publish/$pkg"
-          done
+        run: node scripts/publish-npm.mjs publish

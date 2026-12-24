@@ -91,9 +91,7 @@ jobs:
             packages/native/test/native-input.test.ts \
             packages/native/test/runtime.test.ts \
             packages/native/test/layered-presenter.test.ts \
-            examples/chart/test \
             examples/editor/test \
-            examples/gantt/test \
             examples/markdown/test \
             examples/sysmon/test
 

@@ -77,8 +77,6 @@ Important notes:
 
 ## Examples
 
-- [Chart Studio](https://github.com/sunglint-ui/sunglint/blob/main/examples/chart/src/app.tsx): Multi-subplot GPU charts with synchronized crosshairs, candlesticks, and brush zoom.
-- [Gantt Timeline](https://github.com/sunglint-ui/sunglint/blob/main/examples/gantt/src/app.tsx): Virtualized project timeline using custom GPU `LayoutProtocol`.
 - [Streaming Markdown Reader](https://github.com/sunglint-ui/sunglint/blob/main/examples/markdown/src/app.tsx): Worker-parsed streaming Markdown reader across Web and Desktop.
 - [Media Player](https://github.com/sunglint-ui/sunglint/blob/main/examples/player/src/app.tsx): Video playback with custom GPU controls and overlay chrome.
 - [Shader Studio](https://github.com/sunglint-ui/sunglint/blob/main/examples/shader-studio/src/app.tsx): WGSL fragment paint materials paired with a 16,384-particle `@compute` field.
