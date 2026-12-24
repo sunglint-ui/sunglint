@@ -49,6 +49,8 @@ await build({
     },
   },
   plugins: [sunglintSolidCompiler()],
+  // Chunks and workers load from beside the entry, wherever the site is served.
+  base: "./",
   build: {
     outDir,
     emptyOutDir: true,

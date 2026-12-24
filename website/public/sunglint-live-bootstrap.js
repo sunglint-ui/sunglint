@@ -90,7 +90,7 @@ async function boot() {
   syncThemes()
   if (!loaded) {
     loaded = true
-    const mod = await import("/sdk/sunglint-live.js")
+    const mod = await import("./sdk/sunglint-live.js")
     mod.registerSunglintLiveElement()
   }
   wireTabGroups()

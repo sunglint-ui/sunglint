@@ -1,30 +1,30 @@
 ---
 import ThemeToggle from "./ThemeToggle.astro"
-import { REPO_URL } from "../lib/site-meta"
+import { BASE, REPO_URL } from "../lib/site-meta"
 
 interface Props {
   activePath?: string
   inDocs?: boolean
 }
 
-const { activePath = "/", inDocs = false } = Astro.props
-const isComponents = activePath.startsWith("/docs/components")
-const isDocs = activePath.startsWith("/docs") && !isComponents
+const { activePath = `${BASE}/`, inDocs = false } = Astro.props
+const isComponents = activePath.startsWith(`${BASE}/docs/components`)
+const isDocs = activePath.startsWith(`${BASE}/docs`) && !isComponents
 ---
 
 <div class:list={["sunglint-site-header", inDocs && "sunglint-site-header--docs"]}>
-  <a href="/" class="sunglint-brand" data-sunglint-pressable>
-    <img class="sunglint-brand-mark" src="/favicon.svg" alt="" width="24" height="24" />
+  <a href={`${BASE}/`} class="sunglint-brand" data-sunglint-pressable>
+    <img class="sunglint-brand-mark" src={`${BASE}/favicon.svg`} alt="" width="24" height="24" />
     <span>Sunglint</span>
   </a>
 
   <div class="sunglint-header-right">
     <slot name="search" />
     <nav class="sunglint-nav" aria-label="Primary navigation">
-      <a href="/docs/" class:list={["sunglint-nav-link", isDocs && "is-active"]} aria-current={isDocs ? "page" : undefined} data-sunglint-pressable>
+      <a href={`${BASE}/docs/`} class:list={["sunglint-nav-link", isDocs && "is-active"]} aria-current={isDocs ? "page" : undefined} data-sunglint-pressable>
         Docs
       </a>
-      <a href="/docs/components/" class:list={["sunglint-nav-link", isComponents && "is-active"]} aria-current={isComponents ? "page" : undefined} data-sunglint-pressable>
+      <a href={`${BASE}/docs/components/`} class:list={["sunglint-nav-link", isComponents && "is-active"]} aria-current={isComponents ? "page" : undefined} data-sunglint-pressable>
         Components
       </a>
       <a href={REPO_URL} class="sunglint-nav-link" target="_blank" rel="noopener noreferrer" data-sunglint-pressable>

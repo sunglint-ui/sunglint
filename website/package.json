@@ -7,7 +7,7 @@
     "dev": "rm -rf .astro/data-store.json node_modules/.astro/data-store.json && bun run build:sdk --sourcemap && ASTRO_TELEMETRY_DISABLED=1 astro dev",
     "build": "rm -rf .astro/data-store.json node_modules/.astro/data-store.json && bun run build:sdk && ASTRO_TELEMETRY_DISABLED=1 astro build",
     "preview": "ASTRO_TELEMETRY_DISABLED=1 astro preview",
-    "verify": "bun ./scripts/verify-snippets.ts",
+    "verify": "bun ./scripts/verify-links.ts && bun ./scripts/verify-snippets.ts",
     "check": "ASTRO_TELEMETRY_DISABLED=1 astro sync && tsc -p tsconfig.json",
     "test": "bun test"
   },

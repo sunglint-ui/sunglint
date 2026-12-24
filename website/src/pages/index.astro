@@ -1,7 +1,7 @@
 ---
 import "../styles/tokens.css"
 import SiteHeader from "../components/SiteHeader.astro"
-import { SITE_URL } from "../lib/site-meta"
+import { BASE, SITE_URL } from "../lib/site-meta"
 ---
 <!doctype html>
 <html lang="en" data-theme="dark">
@@ -13,12 +13,12 @@ import { SITE_URL } from "../lib/site-meta"
       name="description"
       content="Deterministic GPU scene graph, Setup-once fine-grained TSX reactivity, and compile-time Tailwind CSS v4 for Web and Desktop."
     />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href={`${BASE}/favicon.svg`} />
+    <link rel="icon" href={`${BASE}/favicon.ico`} sizes="48x48" />
+    <link rel="apple-touch-icon" href={`${BASE}/apple-touch-icon.png`} />
     <meta property="og:image" content={`${SITE_URL}/social-card.png`} />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="alternate" type="text/plain" title="LLMs.txt" href="/llms.txt" />
+    <link rel="alternate" type="text/plain" title="LLMs.txt" href={`${BASE}/llms.txt`} />
     <script is:inline>
       (() => {
         const storedTheme = localStorage.getItem("starlight-theme")
@@ -28,7 +28,7 @@ import { SITE_URL } from "../lib/site-meta"
         document.documentElement.dataset.theme = theme
       })()
     </script>
-    <script type="module" src="/sunglint-design-bootstrap.js"></script>
+    <script type="module" src={`${BASE}/sunglint-design-bootstrap.js`}></script>
     <style>
       * { box-sizing: border-box; }
       html, body {
@@ -210,7 +210,7 @@ import { SITE_URL } from "../lib/site-meta"
     <div class="sunglint-page">
       <header class="sunglint-header-bar">
         <div class="sunglint-header-inner">
-          <SiteHeader activePath="/" />
+          <SiteHeader activePath={`${BASE}/`} />
         </div>
       </header>
 
@@ -286,7 +286,7 @@ import { SITE_URL } from "../lib/site-meta"
       }
 
       if (stage instanceof HTMLElement) {
-        const { mountDesktopShowcase } = await import("/sdk/desktop-showcase.js")
+        const { mountDesktopShowcase } = await import("./sdk/desktop-showcase.js")
         const handle = mountDesktopShowcase(stage, {
           onPlatformChange: syncTabs,
           onFullscreenChange: syncFullscreen,

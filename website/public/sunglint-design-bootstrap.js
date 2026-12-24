@@ -1,7 +1,7 @@
 let teardownDesign = null
 
 async function bootDesign() {
-  const mod = await import("/sdk/sunglint-design.js")
+  const mod = await import("./sdk/sunglint-design.js")
   teardownDesign = mod.initWebsiteDesignShell()
 }
 

@@ -6,28 +6,14 @@ on:
 permissions:
   contents: read
 
-# Pipeline: credentials -> ci -> build -> deploy
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+# Pipeline: build -> deploy. GitHub Pages serves the site at SITE_URL in website/src/lib/site-meta.ts.
 jobs:
-  credentials:
-    name: Check Cloudflare credentials
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the deploy secrets
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          : "${CLOUDFLARE_API_TOKEN:?Add the CLOUDFLARE_API_TOKEN repository secret}"
-          : "${CLOUDFLARE_ACCOUNT_ID:?Add the CLOUDFLARE_ACCOUNT_ID repository secret}"
-
-  ci:
-    name: CI
-    needs: credentials
-    uses: ./.github/workflows/ci.yml
-
   build:
     name: Build static site
-    needs: ci
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -45,37 +31,26 @@ jobs:
         working-directory: website
         run: bun install
 
-      - name: Build Sunglint Live SDK and static site
+      - name: Test, build & verify the site
         working-directory: website
-        run: bun run build && bun run verify
+        run: bun test && bun run check && bun run build && bun run verify
 
       - name: Upload site
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-pages-artifact@v5
         with:
-          name: website-dist
           path: website/dist/
 
   deploy:
-    name: Deploy to Cloudflare Workers
+    name: Deploy to GitHub Pages
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-
-      - name: Download site
-        uses: actions/download-artifact@v8
-        with:
-          name: website-dist
-          path: website/dist
-
       - name: Deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@4.176.2 deploy --config website/wrangler.jsonc
+        id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,39 +1,51 @@
-import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { SITE_URL } from "../src/lib/site-meta"
+import { brokenAddresses } from "../scripts/verify-links"
+import { REPO_URL, SITE_URL } from "../src/lib/site-meta"
 
-const read = (path: string) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8")
+let dist: string
+beforeEach(() => { dist = mkdtempSync(join(tmpdir(), "sunglint-site-")) })
+afterEach(() => rmSync(dist, { recursive: true, force: true }))
 
-interface HeaderRule { readonly pattern: string; readonly headers: readonly string[] }
-
-function parseHeaders(source: string): HeaderRule[] {
-  const rules: { pattern: string; headers: string[] }[] = []
-  for (const line of source.split("\n")) {
-    if (!line.trim() || line.startsWith("#")) continue
-    if (/^\s/.test(line)) rules.at(-1)!.headers.push(line.trim())
-    else rules.push({ pattern: line.trim(), headers: [] })
+function build(files: Record<string, string>): void {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dist, name)), { recursive: true })
+    writeFileSync(join(dist, name), text)
   }
-  return rules
 }
 
-/** URL patterns that let a browser reuse a file without asking the server first. */
-function unrevalidated(rules: readonly HeaderRule[]): string[] {
-  return rules
-    .filter(rule => rule.headers.some(header => /^cache-control:.*(max-age=[1-9]|stale-while-revalidate)/i.test(header)))
-    .map(rule => rule.pattern)
-}
-
-test("GS-5: only content-hashed files are cached without revalidation", () => {
-  expect(unrevalidated(parseHeaders(read("public/_headers")))).toEqual(["/sdk/chunks/*"])
-  expect(read("scripts/build-sdk.ts")).toContain('chunkFileNames: "chunks/[name]-[hash].js"')
-  // The rule that shipped before: an entry reused for a day requests chunks the next deploy removed.
-  expect(unrevalidated(parseHeaders("/sdk/*\n  Cache-Control: public, max-age=3600"))).toEqual(["/sdk/*"])
+test("GS-6: an address inside the site stays below its path and leads to a file", () => {
+  build({ "index.html": "", "docs/index.html": "", "docs/a/index.html": "", "empty/note.txt": "", "icon.svg": "" })
+  const works = ["", "docs/", "docs/a/", "docs/a/#part", "docs/?q=1", "icon.svg"]
+  const fails = ["docs/b/", "empty/", "icon.png"]
+  for (const site of ["https://example.com/app", "https://example.com", "https://example.com/a/b/"]) {
+    const base = new URL(site).pathname.replace(/\/$/, "")
+    for (const page of ["index.html", "docs/a/index.html"]) {
+      const check = (address: string) => {
+        build({ [page]: `<a href="${address}">x</a>` })
+        return brokenAddresses(dist, site).length === 0
+      }
+      const up = "../".repeat(page.split("/").length - 1) || "./"
+      for (const path of works) expect([site, page, path, check(`${base}/${path}`), check(up + path)]).toEqual([site, page, path, true, true])
+      for (const path of fails) expect([site, page, path, check(`${base}/${path}`), check(up + path)]).toEqual([site, page, path, false, false])
+      // Without the path of the site, an address leaves it.
+      if (base) expect(check("/docs/")).toBe(false)
+      expect(check("https://elsewhere.com/docs/b/")).toBe(true)
+      build({ [page]: `<script type="module">import("${up}gone.js")</script>` })
+      expect(brokenAddresses(dist, site)).toEqual([`${page}: ${up}gone.js`])
+      build({ [page]: `<code>import("${up}gone.js")</code>` })
+      expect(brokenAddresses(dist, site)).toEqual([])
+      build({ [page]: "" })
+    }
+  }
 })
 
-test("GS-6: the deployed host is the one the site calls itself", () => {
-  const routes = [...read("wrangler.jsonc").matchAll(/"pattern":\s*"([^"]+)"/g)].map(match => match[1])
-  expect(routes).toEqual([new URL(SITE_URL).host])
+test("GS-6: the site calls itself what GitHub Pages serves", () => {
+  const [, owner, repository] = new URL(REPO_URL).pathname.split("/")
+  expect(SITE_URL).toBe(`https://${owner}.github.io/${repository}`)
+  const read = (path: string) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8")
   expect(read("public/llms.txt")).toContain(`Website: ${SITE_URL}/docs/`)
-  expect(read("astro.config.mjs")).toContain("site: SITE_URL")
 })

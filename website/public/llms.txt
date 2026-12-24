@@ -3,7 +3,7 @@
 > Sunglint is a deterministic GPU-rendered UI framework for Web (WebGPU + WebGL 2) and Desktop (macOS Metal, Windows Direct3D 12 / Vulkan) with Setup-once fine-grained TSX reactivity and compile-time Tailwind CSS v4.
 
 Base URL: https://github.com/sunglint-ui/sunglint/blob/main/docs/
-Website: https://nacre-ui.watermaple.tech/docs/
+Website: https://sunglint-ui.github.io/sunglint/docs/
 Repository: https://github.com/sunglint-ui/sunglint
 
 Important notes:
