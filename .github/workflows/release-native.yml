@@ -305,9 +305,10 @@ jobs:
           name: native-darwin-arm64
           path: dist/native-release
 
-      - name: Run the documented develop and ship commands
+      # CI has run the develop commands, which do not use the addons.
+      - name: Run the documented ship commands
         run: |
-          node scripts/smoke-getting-started.mjs dev-node dev-bun ship-desktop \
+          node scripts/smoke-getting-started.mjs ship-desktop \
             --stage dist/publish --native dist/native-release/npm/darwin-arm64
 
   publish-release:

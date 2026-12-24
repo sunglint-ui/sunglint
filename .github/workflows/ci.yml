@@ -15,9 +15,9 @@ concurrency:
 
 # Pipeline:
 #   1. typecheck
-#   2. unit-tests · website · native-macos · native-windows
+#   2. unit-tests · website · native-macos · native-windows · native-linux · native-linux-oldest
 #   3. packages (needs unit-tests)
-#   4. getting-started-web (needs packages, website) · getting-started-desktop (needs packages, native-macos)
+#   4. getting-started-web (needs packages, website)
 jobs:
   typecheck:
     name: "1 · Typecheck"
@@ -121,8 +121,9 @@ jobs:
         working-directory: website
         run: bun test && bun run check && bun run build && bun run verify
 
+  # Everything that needs macOS is in this job, because a macOS machine can take long to get.
   native-macos:
-    name: "2 · Native Check (macOS arm64 & x64)"
+    name: "2 · Native Check & Getting Started (macOS)"
     needs: typecheck
     runs-on: macos-26
     steps:
@@ -133,6 +134,11 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -167,6 +173,22 @@ jobs:
 
       - name: Shader translation and committed WebGL2 programs
         run: bun test ./packages/native/test/shader.test.ts
+
+      - name: Ensure Xcode Metal Toolchain
+        run: xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build and package the npm packages and the macOS addons
+        env:
+          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
+        run: |
+          bun ./scripts/build-packages.ts --stage dist/publish
+          bun --filter @sunglint/native build:metal
+          bun ./scripts/package-native-addons.ts --target darwin-arm64 --input packages/native/dist --out dist/native-release
+
+      - name: Run the documented ship commands
+        run: |
+          node scripts/smoke-getting-started.mjs ship-desktop \
+            --stage dist/publish --native dist/native-release/npm/darwin-arm64
 
   native-windows:
     name: "2 · Native Check (Windows x64 & arm64)"
@@ -369,53 +391,3 @@ jobs:
 
       - name: Run the documented develop commands
         run: node scripts/smoke-getting-started.mjs dev-node dev-bun --stage dist/publish
-
-  getting-started-desktop:
-    name: "4 · Getting Started (desktop)"
-    needs: [packages, native-macos]
-    runs-on: macos-26
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Download staged npm packages
-        uses: actions/download-artifact@v8
-        with:
-          name: ci-packages
-          path: dist/publish
-
-      - name: Ensure Xcode Metal Toolchain
-        run: xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
-
-      - name: Build and package the macOS addons
-        env:
-          SUNGLINT_REQUIRE_PRECOMPILED_SHADERS: "1"
-        run: |
-          bun --filter @sunglint/native build:metal
-          bun ./scripts/package-native-addons.ts --target darwin-arm64 --input packages/native/dist --out dist/native-release
-
-      - name: Run the documented ship commands
-        run: |
-          node scripts/smoke-getting-started.mjs ship-desktop \
-            --stage dist/publish --native dist/native-release/npm/darwin-arm64
