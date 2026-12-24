@@ -1,0 +1,8 @@
+# The build script of freetype-sys stops when the system has a FreeType older than 2.12.1. The addon uses
+# nothing newer than 2.11.1, the version of Ubuntu 22.04, which is the oldest system that we support. This
+# replaces the script: link the FreeType of the system, whatever its version.
+[target.x86_64-unknown-linux-gnu.freetype]
+rustc-link-lib = ["freetype"]
+
+[target.aarch64-unknown-linux-gnu.freetype]
+rustc-link-lib = ["freetype"]

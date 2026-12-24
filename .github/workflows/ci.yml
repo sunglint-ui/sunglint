@@ -275,6 +275,49 @@ jobs:
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           bun test ./packages/native/test/linux-window.test.ts
 
+  native-linux-oldest:
+    name: "2 · Native Build (Linux, oldest supported system)"
+    needs: typecheck
+    # The system that release-native.yml builds the published addons on.
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> dist/.native-build/rust-target
+
+      - name: Install the libraries that the window addon links
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libharfbuzz-dev pkg-config
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the Linux addons
+        run: |
+          bun --filter @sunglint/native build:linux
+          bun --filter @sunglint/native build:hal
+
+      # The linker accepts a function that the libraries of this system do not have.
+      - name: Every function that the addons need exists on this system
+        run: |
+          links=$(ldd -r packages/native/dist/linux.node packages/native/dist/vulkan.node 2>&1)
+          echo "$links"
+          [[ "$links" != *"undefined symbol"* && "$links" != *"not found"* ]]
+
   packages:
     name: "3 · Build & Stage npm Packages"
     needs: unit-tests
