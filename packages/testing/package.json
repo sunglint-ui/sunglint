@@ -4,7 +4,7 @@
   "private": false,
   "description": "Fast headless scene testing with semantic accessibility queries and virtual clock for Sunglint.",
   "license": "MIT",
-  "homepage": "https://sunglint.dev",
+  "homepage": "https://sunglint-ui.github.io/sunglint/",
   "repository": {
     "type": "git",
     "url": "https://github.com/sunglint-ui/sunglint.git",

@@ -54,6 +54,7 @@ test("nativePlan and prepareNative reuse installed prebuilt @sunglint/native-* w
     writeFileSync(join(prebuiltPkg, "package.json"), JSON.stringify({ name: "@sunglint/native-darwin-arm64", version: "0.1.0" }))
     writeFileSync(join(prebuiltPkg, "macos.node"), "fake-macos-binary")
     writeFileSync(join(prebuiltPkg, "metal.node"), "fake-metal-binary")
+    writeFileSync(join(prebuiltPkg, "THIRD-PARTY-LICENSES.txt"), "notices")
 
     const project = {
       root: appRoot,
@@ -76,6 +77,7 @@ test("nativePlan and prepareNative reuse installed prebuilt @sunglint/native-* w
     const runtimeDir = await prepareNative(project, plan)
     expect(readFileSync(join(runtimeDir, "native/macos.node"), "utf8")).toBe("fake-macos-binary")
     expect(readFileSync(join(runtimeDir, "native/metal.node"), "utf8")).toBe("fake-metal-binary")
+    expect(readFileSync(join(runtimeDir, "licenses/sunglint-native.txt"), "utf8")).toBe("notices")
     const buildMeta = JSON.parse(readFileSync(join(runtimeDir, "native/build.json"), "utf8"))
     expect(buildMeta.prebuiltSource).toBe("@sunglint/native-darwin-arm64")
     expect(buildMeta.key).toBe(plan.key)
@@ -122,6 +124,11 @@ test("scripts/package-native-addons.ts produces npm package directory, tar.gz ar
     expect(pkgJson.files).toContain("windows.node")
     expect(pkgJson.files).toContain("d3d12.node")
     expect(pkgJson.files).toContain("vulkan.node")
+    expect(pkgJson.homepage).toBe(JSON.parse(readFileSync(join(repoRoot, "packages/native/package.json"), "utf8")).homepage)
+    for (const file of pkgJson.files) expect(existsSync(join(outDir, "npm/win32-x64", file))).toBe(true)
+    expect(readFileSync(join(outDir, "npm/win32-x64/THIRD-PARTY-LICENSES.txt"), "utf8")).toContain("MinGW-w64 runtime")
+    const archived = Bun.spawnSync(["tar", "-tzf", join(outDir, "sunglint-native-win32-x64.tar.gz")]).stdout.toString()
+    for (const file of pkgJson.files) expect(archived).toContain(`./${file}\n`)
 
     expect(existsSync(join(outDir, "sunglint-native-win32-x64.tar.gz"))).toBe(true)
     const shaLine = readFileSync(join(outDir, "sunglint-native-win32-x64.tar.gz.sha256"), "utf8")

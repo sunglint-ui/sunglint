@@ -4,7 +4,7 @@
   "private": false,
   "description": "Compile-time Tailwind CSS v4 utilities, OKLCH color scales, and semantic light/dark themes for Sunglint.",
   "license": "MIT",
-  "homepage": "https://sunglint.dev",
+  "homepage": "https://sunglint-ui.github.io/sunglint/",
   "repository": {
     "type": "git",
     "url": "https://github.com/sunglint-ui/sunglint.git",
@@ -50,6 +50,7 @@
   },
   "dependencies": {
     "@babel/parser": "8.1.0",
+    "@babel/types": "8.1.0",
     "colorjs.io": "0.7.1",
     "magic-string": "1.4.5",
     "postcss": "8.5.32",
@@ -65,7 +66,6 @@
     }
   },
   "devDependencies": {
-    "@babel/types": "8.1.0",
     "@types/node": "26.6.6",
     "@webgpu/types": "0.1.74",
     "typescript": "7.0.2",

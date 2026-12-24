@@ -23,6 +23,8 @@ const requiredAddons = {
   windows: ["windows.node", "d3d12.node", "vulkan.node"],
   linux: ["linux.node", "vulkan.node"],
 }
+/** The file in `licenses` of a runtime and of an app. */
+const nativeLicenses = "sunglint-native.txt"
 const windowsTargets = {
   x64: { cpu: "x86_64", format: "COFF-x86-64" },
   arm64: { cpu: "aarch64", format: "COFF-ARM64" },
@@ -64,6 +66,19 @@ function copyLicenses(project, licenses) {
     : join(native, "crates", "vector", "THIRD-PARTY-LICENSES.txt")
   cpSync(lyonLicense, join(licenses, "lyon.txt"))
 }
+
+/** The licences of what the addons contain: they come with prebuilt addons, and a source checkout can write them. */
+async function copyNativeLicenses(project, plan, runtime, licenses) {
+  const destination = join(licenses, nativeLicenses)
+  const delivered = join(runtime, "licenses", nativeLicenses)
+  if (existsSync(delivered)) return cpSync(delivered, destination)
+  if (!hasLocalNativeSource(project)) {
+    throw new Error("The prebuilt native addons came without THIRD-PARTY-LICENSES.txt, which an app must be shipped with.")
+  }
+  const { thirdPartyLicenses } = await import(pathToFileURL(join(project.native, "scripts", "third-party-licenses.mjs")).href)
+  writeFileSync(destination, thirdPartyLicenses(prebuiltPlatformKey(plan.platform, plan.arch)))
+}
+
 const defaultPrebuiltBaseUrl = "https://github.com/sunglint-ui/sunglint/releases/download"
 
 export function prebuiltPlatformKey(platform, arch) {
@@ -293,6 +308,8 @@ async function stagePrebuiltRuntime(destination, plan, sourceDir, sourceLabel) {
     for (const file of addons) {
       cpSync(join(sourceDir, file), join(binaries, file))
     }
+    const notices = join(sourceDir, "THIRD-PARTY-LICENSES.txt")
+    if (existsSync(notices)) cpSync(notices, join(bundle, "licenses", nativeLicenses))
     writeFileSync(
       join(binaries, "build.json"),
       JSON.stringify({ key, platform, arch, bindings: [], prebuiltSource: sourceLabel }),
@@ -547,6 +564,7 @@ export async function buildDesktop(project, platform, arch, options = {}) {
     const licenses = join(resources, "licenses")
     mkdirSync(licenses)
     copyLicenses(project, licenses)
+    await copyNativeLicenses(project, plan, runtime, licenses)
     let archiveName
     if (macos) {
       await finishMacOSBundle(bundle, host, runtime, project, scratch, { builtPlugins, minimumVersion: system.version })

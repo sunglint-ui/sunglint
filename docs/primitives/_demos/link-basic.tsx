@@ -10,7 +10,7 @@ export default function LinkDemo() {
         <Primitive.Link
           as={Row}
           ariaLabel="Open Sunglint Reference"
-          href="https://sunglint.dev"
+          href="https://sunglint-ui.github.io/sunglint/"
           class="py-0.5"
         >
           <Text text="Open Sunglint Reference" accessibility={false} class="text-sm font-medium text-accent underline" />

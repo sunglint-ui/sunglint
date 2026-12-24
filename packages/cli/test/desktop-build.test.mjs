@@ -174,6 +174,7 @@ test.skipIf(!existsSync(join(addons, macos ? "metal.node" : "linux.node")))(
         if (macos) execFileSync("codesign", ["--verify", "--deep", "--strict", app])
         const resources = macos ? join(app, "Contents/Resources") : app
         expect(readFileSync(join(resources, "licenses/bun.md"), "utf8")).toContain("JavaScriptCore")
+        expect(readFileSync(join(resources, "licenses/sunglint-native.txt"), "utf8")).toContain("The Rust Standard Library")
         const output = execFileSync(join(app, macos ? "Contents/MacOS/demo" : "demo"), [], { cwd: tmpdir(), env, timeout: 10000, encoding: "utf8" })
         expect(output).toContain("loaded " + (input === "prebuilt" ? "prebuilt" : "source"))
         if (input === "prebuilt") expect(existsSync(join(resources, "app/worker.js"))).toBe(true)

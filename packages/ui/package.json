@@ -4,7 +4,7 @@
   "private": false,
   "description": "Core Sunglint runtime: Setup-once fine-grained signals, two-pass GPU layout, primitives, transitions, gestures, and routing.",
   "license": "MIT",
-  "homepage": "https://sunglint.dev",
+  "homepage": "https://sunglint-ui.github.io/sunglint/",
   "repository": {
     "type": "git",
     "url": "https://github.com/sunglint-ui/sunglint.git",

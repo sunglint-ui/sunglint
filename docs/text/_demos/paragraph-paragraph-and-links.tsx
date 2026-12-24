@@ -12,7 +12,7 @@ export default function ParagraphShowcase() {
       >
         {"Drag across this paragraph to select text across runs, including "}
         <Text font="500 13px monospace" color="accent">monospace tokens</Text>
-        {", "}<Text href="https://sunglint.dev/docs/rendering/">highlighted docs</Text>
+        {", "}<Text href="https://sunglint-ui.github.io/sunglint/docs/rendering/">highlighted docs</Text>
         {", and "}<Text strikethrough color="mutedText">deprecated flags</Text>.
       </Paragraph>
 

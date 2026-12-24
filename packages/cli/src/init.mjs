@@ -295,7 +295,7 @@ export function generateProjectFiles(options) {
   files.set("README.md", [
     `# ${displayTitle}`,
     "",
-    "Built with [Sunglint](https://sunglint.dev) — GPU-rendered UI in Setup-once TSX and Tailwind CSS v4.",
+    "Built with [Sunglint](https://sunglint-ui.github.io/sunglint/) — GPU-rendered UI in Setup-once TSX and Tailwind CSS v4.",
     "",
     "## Commands",
     "",

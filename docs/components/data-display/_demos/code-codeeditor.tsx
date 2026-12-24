@@ -6,7 +6,7 @@ const SAMPLES: Record<"markdown" | "typescript" | "wgsl", string> = {
 
 > Built with **Setup-once TSX** and GPU *SDF* text rendering.
 
-- Supports \`inline code\`, [links](https://sunglint.dev), and nested fences
+- Supports \`inline code\`, [links](https://sunglint-ui.github.io/sunglint/), and nested fences
 - Press \`Tab\` / \`Shift+Tab\` to indent lines
 
 \`\`\`ts

@@ -4,7 +4,7 @@
   "private": false,
   "description": "Sandboxed <sunglint-live> custom element and generative UI runtime for live Sunglint previews on the web.",
   "license": "MIT",
-  "homepage": "https://sunglint.dev",
+  "homepage": "https://sunglint-ui.github.io/sunglint/",
   "repository": {
     "type": "git",
     "url": "https://github.com/sunglint-ui/sunglint.git",

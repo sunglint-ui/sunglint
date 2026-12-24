@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -48,4 +48,11 @@ test("GS-6: the site calls itself what GitHub Pages serves", () => {
   expect(SITE_URL).toBe(`https://${owner}.github.io/${repository}`)
   const read = (path: string) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8")
   expect(read("public/llms.txt")).toContain(`Website: ${SITE_URL}/docs/`)
+  // The packages and the README of a new project send people to the site.
+  const manifests = readdirSync(fileURLToPath(new URL("../../packages", import.meta.url)))
+    .map(name => `../packages/${name}/package.json`).filter(path => existsSync(fileURLToPath(new URL(`../${path}`, import.meta.url))))
+  for (const manifest of manifests.map(path => JSON.parse(read(path))).filter(entry => !entry.private)) {
+    expect([manifest.name, manifest.homepage]).toEqual([manifest.name, `${SITE_URL}/`])
+  }
+  expect(read("../packages/cli/src/init.mjs")).toContain(`[Sunglint](${SITE_URL}/)`)
 })

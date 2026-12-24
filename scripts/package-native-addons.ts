@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { thirdPartyLicenses } from "../packages/native/scripts/third-party-licenses.mjs"
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)))
 const platformsFile = join(repoRoot, "packages/native/prebuilt-platforms.json")
@@ -79,10 +80,10 @@ const buildMetadata = {
 writeFileSync(join(npmDir, "build.json"), JSON.stringify(buildMetadata, null, 2) + "\n")
 writeFileSync(join(archiveStage, "build.json"), JSON.stringify(buildMetadata, null, 2) + "\n")
 
-const licensePath = join(repoRoot, "LICENSE")
-if (existsSync(licensePath)) {
-  cpSync(licensePath, join(npmDir, "LICENSE"))
-  cpSync(licensePath, join(archiveStage, "LICENSE"))
+const notices = thirdPartyLicenses(target)
+for (const directory of [npmDir, archiveStage]) {
+  cpSync(join(repoRoot, "LICENSE"), join(directory, "LICENSE"))
+  writeFileSync(join(directory, "THIRD-PARTY-LICENSES.txt"), notices)
 }
 
 const pkgManifest = {
@@ -91,7 +92,7 @@ const pkgManifest = {
   private: false,
   description: `Prebuilt native GPU and windowing addons for Sunglint (${spec.os} ${spec.cpu}).`,
   license: "MIT",
-  homepage: "https://sunglint.dev",
+  homepage: nativeManifest.homepage,
   repository: {
     type: "git",
     url: "https://github.com/sunglint-ui/sunglint.git",
@@ -103,7 +104,7 @@ const pkgManifest = {
   os: [spec.os],
   cpu: [spec.cpu],
   ...(spec.libc ? { libc: [spec.libc] } : {}),
-  files: [...spec.addons, "build.json", "LICENSE"],
+  files: [...spec.addons, "build.json", "LICENSE", "THIRD-PARTY-LICENSES.txt"],
   publishConfig: {
     access: "public",
   },
