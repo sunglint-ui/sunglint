@@ -3,8 +3,6 @@ title: Quick Start
 description: Configure TypeScript, compile-time Setup-once TSX, and run your first Sunglint application on Web and Desktop.
 ---
 
-> The packages are not on npm yet, so the install commands on this page do not work today. Until the first release, [run an example from source](https://github.com/sunglint-ui/sunglint/blob/main/CONTRIBUTING.md#run-an-example).
-
 ## Prerequisites
 
 - **[Bun](https://bun.sh/)**, the default runtime to develop and build

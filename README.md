@@ -58,9 +58,6 @@ A component function runs once. After that, each signal updates only the parts o
 
 ## Quick start
 
-> [!IMPORTANT]
-> The packages are not on npm yet, so the commands below do not work today. Do not install a package of this name from anyone else. Until the first release, [run an example from source](https://github.com/sunglint-ui/sunglint/blob/main/CONTRIBUTING.md#run-an-example).
-
 You need [Bun](https://bun.sh/). For a web app, Node.js (22.18+ or 24.11+) with npm also works. Prebuilt native code is installed for you, so desktop apps need neither Rust nor Xcode.
 
 ```bash
