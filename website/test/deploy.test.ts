@@ -56,3 +56,11 @@ test("GS-6: the site calls itself what GitHub Pages serves", () => {
   }
   expect(read("../packages/cli/src/init.mjs")).toContain(`[Sunglint](${SITE_URL}/)`)
 })
+
+test("GS-6: landing page loads showcase via BASE bootstrap so /sunglint without trailing slash works", () => {
+  const indexAstro = readFileSync(fileURLToPath(new URL("../src/pages/index.astro", import.meta.url)), "utf8")
+  expect(indexAstro).not.toMatch(/import\(\s*["']\.\/sdk\//)
+  expect(indexAstro).toContain("`${BASE}/sunglint-showcase-bootstrap.js`")
+  const bootstrap = readFileSync(fileURLToPath(new URL("../public/sunglint-showcase-bootstrap.js", import.meta.url)), "utf8")
+  expect(bootstrap).toContain('import("./sdk/desktop-showcase.js")')
+})

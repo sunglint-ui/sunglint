@@ -6,6 +6,8 @@ export type ChartColumn = Float32Array | Float64Array
 /** Visible numeric range `[min, max]`. */
 export type ChartDomain = LayoutInterval
 
+export type ChartLineCurve = "linear" | "stepAfter" | "stepBefore" | "smooth"
+
 export interface ChartLineSeries {
   readonly kind: "line"
   readonly id?: string
@@ -16,6 +18,14 @@ export interface ChartLineSeries {
   readonly width?: number
   /** Stroke opacity multiplier in `[0, 1]` (default `1`). */
   readonly opacity?: number
+  /** Line interpolation style (`"linear"` | `"stepAfter"` | `"stepBefore"` | `"smooth"`). Defaults to `"linear"`. */
+  readonly curve?: ChartLineCurve
+  /** Optional dash pattern in CSS px (e.g. `[6, 4]` for dashed target/forecast lines). */
+  readonly dash?: readonly number[]
+  /** Render circular data point markers on visible samples (default `false`). */
+  readonly showPoints?: boolean
+  /** Radius of point markers in CSS px when `showPoints` is enabled (default `3`). */
+  readonly pointRadius?: number
   /** Optional area fill color between the line and `baseline`. */
   readonly fill?: PaintColor
   /** Area fill opacity multiplier in `[0, 1]` (default `0.22`). */

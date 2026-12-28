@@ -5,6 +5,11 @@
   "scripts": {
     "check": "tsc -p tsconfig.json",
     "bench": "bun src/cli.ts",
+    "bench:chrome": "bun src/cli.ts run --backend chrome",
+    "bench:chrome-webgl2": "bun src/cli.ts run --backend chrome-webgl2",
+    "profile:chrome": "bun src/cli.ts profile --backend chrome",
+    "analyze": "bun src/cli.ts analyze",
+    "profile:diff": "bun src/cli.ts profile-diff",
     "gate:cpu": "bun src/cpu-gate.ts",
     "test": "bun test"
   },

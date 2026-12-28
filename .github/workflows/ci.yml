@@ -15,7 +15,7 @@ concurrency:
 
 # Pipeline:
 #   1. typecheck · macos-addons
-#   2. unit-tests · website · native-macos (only if its sources changed) · native-windows · native-linux · native-linux-oldest
+#   2. unit-tests · website · native-macos (only if its sources changed, not for pull requests) · native-windows · native-linux · native-linux-oldest
 #   3. packages (needs unit-tests)
 #   4. getting-started-web (needs packages, website)
 jobs:
@@ -141,12 +141,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/macos-addons.mjs
 
-  # A macOS machine can take hours to get. So everything that needs one is in this job, and it runs only for new sources.
+  # GitHub's macOS machines can take hours to get, so this job has a machine of its own, and runs only for new sources.
+  # That machine is kept between runs and builds what a release ships. So the code of a pull request must not run there.
   native-macos:
     name: "2 · Native Check & Getting Started (macOS)"
     needs: [typecheck, macos-addons]
-    if: needs.macos-addons.outputs.run == ''
-    runs-on: macos-26
+    if: github.event_name != 'pull_request' && needs.macos-addons.outputs.run == ''
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v6

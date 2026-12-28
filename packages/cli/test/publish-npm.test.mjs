@@ -102,3 +102,19 @@ test("GS-11: CI keeps the macOS addons of every processor under the names that a
   }
   expect(release).toContain(`target: [${targets.join(", ")}]`)
 })
+
+test("GS-11: a workflow does not run a pull request on our own machine, which builds the released macOS addons", () => {
+  const directory = join(packages, "../.github/workflows"), own = []
+  for (const file of readdirSync(directory).filter(name => name.endsWith(".yml"))) {
+    const { on, jobs } = Bun.YAML.parse(readFileSync(join(directory, file), "utf8"))
+    const events = typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on)
+    expect(events).not.toContain("pull_request_target")
+    for (const [name, job] of Object.entries(jobs)) {
+      if (![job["runs-on"]].flat().includes("self-hosted")) continue
+      own.push(`${file} ${name}`)
+      if (events.includes("pull_request")) expect(job.if).toMatch(/^github\.event_name != 'pull_request' && [^|]+$/)
+      expect(job["timeout-minutes"]).toBeLessThanOrEqual(60)
+    }
+  }
+  expect(own).toEqual(["ci.yml native-macos"])
+})

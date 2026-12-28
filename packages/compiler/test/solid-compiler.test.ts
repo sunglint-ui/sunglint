@@ -80,13 +80,14 @@ export function App() {
     const result = compileSolidTsx(source, "app.tsx")
     expect(result).toBeDefined()
     const code = result!.code
-    expect(code).toContain("_$createComponent(Show,")
-    expect(code).toContain("get when() { return open() }")
+    expect(code).toContain("return Show({ get when() { return open() }")
     expect(code).toContain('get fallback() { return _$createHost("text", { text: "Closed" }) }')
-    expect(code).toContain("get children() { return _$createComponent(For,")
-    expect(code).toContain("get each() { return items() }")
+    expect(code).toContain("For({ get each() { return items() },")
     // Render-prop function passed directly (not getter-wrapped)
     expect(code).toContain("children: (item, index) =>")
+    expect(code).toContain("_$enterUntracked()")
+    expect(code).toContain("_$exitUntracked(")
+    expect(code).not.toContain("_$createComponent(")
   })
 
   test("uses mergeProps for components and one observed snapshot for host spreads", () => {
@@ -147,11 +148,11 @@ export function BodyWins(props: { Card: any; alt?: any }) {
 `
     const code = compileSolidTsx(source, "frag.tsx")!.code
     expect(code).toContain('[ _$createHost("text", { text: "a" }), () => (props.show && _$createHost("text", { text: "b" })) ]'.replace("[ ", "[").replace(" ]", "]"))
-    expect(code).toContain('get children() { return [_$createHost("text", { text: "title" }), () => (props.show && _$createHost("text", { text: "body" }))] }')
+    expect(code).toContain('Card({ get children() { return [_$createHost("text", { text: "title" }), () => (props.show && _$createHost("text", { text: "body" }))] } })')
     expect(code).toContain("_$insert(_el4, () => (props.children));")
     // BodyWins must not emit duplicate `children` properties in the same literal.
     expect(code).not.toContain("props.alt")
-    expect(code).toContain('get children() { return _$createHost("text", { text: "body" }) }')
+    expect(code).toContain('Card({ get children() { return _$createHost("text", { text: "body" }) } })')
   })
 
   test("binds nested style objects as one dynamic field and follows aliased host imports", () => {
@@ -182,12 +183,10 @@ export function App(props: { open: boolean }) {
 }
 `
     const code = compileSolidTsx(source, "composites.tsx")!.code
-    expect(code).toContain("_$createComponent(Resizer,")
-    expect(code).toContain("get value() { return props.open ? 240 : 0 }")
-    expect(code).toContain("onChange: () => {}")
-    expect(code).toContain("_$createComponent(Overlay, { get open() { return props.open }")
-    expect(code).toContain("get children() { return _$createHost(\"text\", { text: \"Dialog\" }) }")
-    expect(code).toContain("_$createComponent(Canvas, { draw: () => {} })")
+    expect(code).toContain("Resizer({ get value() { return props.open ? 240 : 0 }, onChange: () => {},")
+    expect(code).toContain('Overlay({ get open() { return props.open }, placement: { kind: "center" }, get children() { return _$createHost("text", { text: "Dialog" }) } })')
+    expect(code).toContain("Canvas({ draw: () => {} })")
+    expect(code).not.toContain("_$createComponent(")
   })
 
   test("list components and custom callbacks obey the same expression rules", () => {
@@ -196,7 +195,7 @@ import { LazyList as Feed, Rect } from "@sunglint/ui"
 export const View = p => <Feed {...p.inputs} items={p.rows()} itemKey={p.key}
   renderItem={(v => <Rect id={v} />) satisfies Callback} customCallback={p.choose()} model={class { static child = <Rect /> }} />
 `, "list.tsx")!.code
-    expect(code).toContain("_$createComponent(Feed, _$mergeProps(")
+    expect(code).toContain("Feed(_$mergeProps(")
     expect(code).toContain("get items() { return p.rows() }")
     expect(code).toContain("get itemKey() { return p.key }")
     expect(code).toContain("get customCallback() { return p.choose() }")
@@ -210,7 +209,8 @@ export const View = p => <Feed {...p.inputs} items={p.rows()} itemKey={p.key}
 import { Card } from "./card"
 export const A = (props: { n: number }) => <Card count={props.n}><Card /></Card>
 `
-    expect(compileSolidTsx(wrapper, "wrapper.tsx")!.code).toContain("get count() { return props.n }")
+    const wrapperCode = compileSolidTsx(wrapper, "wrapper.tsx")!.code
+    expect(wrapperCode).toContain("Card({ get count() { return props.n }")
     const react = `/** @jsxImportSource react */\nexport const B = () => <div />`
     expect(compileSolidTsx(react, "react.tsx")).toBeUndefined()
     expect(compileSolidTsx(wrapper, "strict.tsx", { requireRuntimeImport: true })).toBeUndefined()
@@ -260,10 +260,10 @@ export function ShadowedRawColor(rawColor: (v: string) => unknown) {
     expect(code).toContain('const _$t0 = _$template([{ kind: "col", parentIndex: -1 }, { kind: "rect", parentIndex: 0, props: { style: { fill: rawColor("#112233") } } }, { kind: "text", parentIndex: 0 }], [0, 2], [0, 0, 36]);')
     expect(code).not.toContain('_$setSlot(_el0[1], 3, rawColor("#112233"))')
     expect(code).toContain('_$bindSlot(_el0[1], 0, () => (props.label))')
-    // Inner shadowed `const Text = ...` must be called via createComponent, not lowered to createHost("text").
-    expect(code).toContain("_$createComponent(Text, { get text() { return props.label } })")
-    // Parameter-shadowed `Rect` must be called via createComponent, and shadowed `rawColor` must be treated as dynamic.
-    expect(code).toContain('_$createComponent(Rect, { width: 12, get fill() { return rawColor("#fff") } })')
+    // Inner shadowed `const Text = ...` must be called as a direct untracked component, not lowered to createHost("text").
+    expect(code).toContain("return Text({ get text() { return props.label } })")
+    // Parameter-shadowed `Rect` must be called as a direct untracked component, and shadowed `rawColor` must be treated as dynamic.
+    expect(code).toContain('return Rect({ width: 12, get fill() { return rawColor("#fff") } })')
     // Shadowed `rawColor` inside host `style` must bind dynamically instead of folding into static style.
     expect(code).toContain('_$bindSlot(_el2, 3, () => (rawColor("#112233")))')
   })
@@ -327,8 +327,8 @@ export function LeadingDynamic(props: { show: boolean; Badge: any }) {
     expect(code).toContain("let _$t0;")
     expect(code).toContain("_$instantiate(_$t0 ??= _$template(")
     expect(code).toContain("class: CARD_CLASS")
-    expect(code).toContain("_$appendBefore(_el1[0], _el1[1], _$createComponent(Show,")
-    expect(code).toContain("_$appendBefore(_el1[0], _el1[2], _$createComponent(Badge, {}))")
+    expect(code).toContain("_$appendBefore(_el1[0], _el1[1], (() => { const _u0 = _$enterUntracked(); try { return Show(")
+    expect(code).toContain("_$appendBefore(_el1[0], _el1[2], (() => { const _u1 = _$enterUntracked(); try { return Badge({}); } finally { _$exitUntracked(_u1); } })())")
     expect(code).not.toContain('_$createHost("row"')
     expect(code).not.toContain('_$createHost("spacer"')
   })
@@ -470,10 +470,10 @@ export function OrderList(props: { ids: number[] }) {
 `
     const code = compileSolidTsx(source, "order-list.tsx")!.code
     // renderItem passes order(i) without `get order()` because `order` is pureScalar returning plainData and `i` is LazyList item.
-    expect(code).toContain("_$createComponent(OrderRow, { order: order(i) })")
+    expect(code).toContain("return OrderRow({ order: order(i) })")
     expect(code).not.toContain("get order()")
     // Multi-level propagation: OrderRow's `props.order` is proven plainData, so `<OrderBadge ... />` has ZERO getters too!
-    expect(code).toContain("_$createComponent(OrderBadge, { status: props.order.status, color: props.order.color })")
+    expect(code).toContain("return OrderBadge({ status: props.order.status, color: props.order.color })")
     expect(code).not.toContain("get status()")
     expect(code).not.toContain("get color()")
     // Neither OrderRow nor OrderBadge emits any bindProp, bindStyle, or bindEffect!

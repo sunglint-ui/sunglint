@@ -7,13 +7,15 @@ import {
 import { cva, resolveClassProps } from "@sunglint/tailwind"
 import {
   prepareChartWindow, reduceSeriesMinMax, resolveReductionOptions, resolveYDomain, shouldReduceViewport, type ChartWindow,
-  type ChartColumn, type ChartDomain, type ChartReductionMode, type ChartReductionOptions, type ChartSeries,
+  type ChartColumn, type ChartDomain, type ChartLineCurve, type ChartLineSeries, type ChartReductionMode,
+  type ChartReductionOptions, type ChartSeries,
 } from "./data"
 import { ChartGpuEngine } from "./gpu"
 import {
   attachChartPlot, buildChartPlot, buildChartPlotFromSize, defaultChartInset, resolveChartInset,
   type ChartPlot, type ChartPlotHandle,
 } from "./plot"
+import { projectChartInputsForScale, type ChartScaleOptions } from "./scale"
 
 /** Drawing callback for `<Chart>` background and overlay layers, receiving the shared `ChartPlot` projection. */
 export type ChartLayerDraw = (
@@ -41,6 +43,10 @@ export interface ChartProps extends Omit<CanvasProps, "draw" | "shader" | "custo
   readonly xDomain?: ChartDomain
   /** Visible Y domain `[min, max]`. Defaults to the finite visible extent across all series. */
   readonly yDomain?: ChartDomain
+  /** Optional X-axis scale configuration (`linear`, `time`, `log`, `band`). Defaults to linear. */
+  readonly xScale?: ChartScaleOptions
+  /** Optional Y-axis scale configuration (`linear`, `log`). Defaults to linear. */
+  readonly yScale?: ChartScaleOptions
   /** Plot area inset inside the `<Canvas>` (default `{ top: 12, right: 12, bottom: 24, left: 48 }`). */
   readonly inset?: number | EdgeInsets
   /** Viewport reduction strategy (default `"auto"`). */
@@ -55,6 +61,162 @@ export interface ChartProps extends Omit<CanvasProps, "draw" | "shader" | "custo
   readonly children?: Child
 }
 
+/** True when a series uses styled vector features (dash, step/smooth curve, or point dots) outside the WGSL line shader. */
+function needsVectorLineOverlay(item: ChartSeries): boolean {
+  if (item.kind !== "line") return false
+  return Boolean(
+    (item.curve && item.curve !== "linear") ||
+    (item.dash && item.dash.length > 0) ||
+    item.showPoints,
+  )
+}
+
+/** Trace a contiguous run of points along `linear`, `stepAfter`, `stepBefore`, or monotone cubic `smooth` spline. */
+function traceLineRun(
+  ctx: CanvasContext,
+  xs: Float64Array,
+  ys: Float64Array,
+  count: number,
+  curve: ChartLineCurve,
+  moveToFirst: boolean,
+): void {
+  if (count <= 0) return
+  if (moveToFirst) ctx.moveTo(xs[0]!, ys[0]!)
+  else ctx.lineTo(xs[0]!, ys[0]!)
+  if (count === 1) return
+
+  if (curve === "stepAfter") {
+    for (let k = 0; k < count - 1; k++) {
+      ctx.lineTo(xs[k + 1]!, ys[k]!)
+      ctx.lineTo(xs[k + 1]!, ys[k + 1]!)
+    }
+    return
+  }
+  if (curve === "stepBefore") {
+    for (let k = 0; k < count - 1; k++) {
+      ctx.lineTo(xs[k]!, ys[k + 1]!)
+      ctx.lineTo(xs[k + 1]!, ys[k + 1]!)
+    }
+    return
+  }
+  if (curve === "smooth" && count >= 3) {
+    // Fritsch-Carlson monotone cubic Hermite spline (C¹ continuous, zero overshoot).
+    const secant = new Float64Array(count - 1)
+    for (let k = 0; k < count - 1; k++) {
+      const dx = xs[k + 1]! - xs[k]!
+      secant[k] = Math.abs(dx) > 1e-6 ? (ys[k + 1]! - ys[k]!) / dx : 0
+    }
+    const tangent = new Float64Array(count)
+    tangent[0] = secant[0]!
+    tangent[count - 1] = secant[count - 2]!
+    for (let k = 1; k < count - 1; k++) {
+      const dPrev = secant[k - 1]!
+      const dNext = secant[k]!
+      if (dPrev * dNext <= 0) {
+        tangent[k] = 0
+      } else {
+        const harmonic = (2 * dPrev * dNext) / (dPrev + dNext)
+        const limit = 3 * Math.min(Math.abs(dPrev), Math.abs(dNext))
+        tangent[k] = Math.max(-limit, Math.min(limit, harmonic))
+      }
+    }
+    for (let k = 0; k < count - 1; k++) {
+      const x0 = xs[k]!
+      const y0 = ys[k]!
+      const x1 = xs[k + 1]!
+      const y1 = ys[k + 1]!
+      const thirdDx = (x1 - x0) / 3
+      ctx.bezierTo(
+        x0 + thirdDx,
+        y0 + tangent[k]! * thirdDx,
+        x1 - thirdDx,
+        y1 - tangent[k + 1]! * thirdDx,
+        x1,
+        y1,
+      )
+    }
+    return
+  }
+
+  for (let k = 1; k < count; k++) {
+    ctx.lineTo(xs[k]!, ys[k]!)
+  }
+}
+
+function drawStyledLineSeries(
+  ctx: CanvasContext,
+  item: ChartLineSeries,
+  x: ChartColumn,
+  slice: { start: number; end: number },
+  toX: (v: number) => number,
+  toY: (v: number) => number,
+  yMin: number,
+  drawLineStroke: boolean,
+): void {
+  const end = Math.min(slice.end, x.length, item.y.length)
+  const curve: ChartLineCurve = item.curve ?? "linear"
+  const baseline = item.baseline !== undefined && Number.isFinite(item.baseline) ? item.baseline : yMin
+  const basePx = toY(baseline)
+  const stroke = withAlpha(ctx.resolveColor(item.color), item.opacity ?? 1)
+  const lw = item.width ?? 1.5
+  const hasDash = Boolean(item.dash && item.dash.length > 0)
+
+  let i = slice.start
+  while (i < end) {
+    while (i < end && !Number.isFinite(item.y[i]!)) i++
+    const runStart = i
+    while (i < end && Number.isFinite(item.y[i]!)) i++
+    const runLen = i - runStart
+    if (runLen <= 0) continue
+
+    const px = new Float64Array(runLen)
+    const py = new Float64Array(runLen)
+    for (let k = 0; k < runLen; k++) {
+      px[k] = toX(x[runStart + k]!)
+      py[k] = toY(item.y[runStart + k]!)
+    }
+
+    if (drawLineStroke && runLen >= 2) {
+      if (item.fill !== undefined) {
+        const fill = withAlpha(ctx.resolveColor(item.fill), item.fillOpacity ?? 0.22)
+        ctx.beginPath()
+        ctx.moveTo(px[0]!, basePx)
+        traceLineRun(ctx, px, py, runLen, curve, false)
+        ctx.lineTo(px[runLen - 1]!, basePx)
+        ctx.closePath()
+        ctx.fill(fill)
+      }
+
+      if (curve === "linear" && !hasDash) {
+        const pts = new Float32Array(runLen * 2)
+        for (let k = 0; k < runLen; k++) {
+          pts[k * 2] = px[k]!
+          pts[k * 2 + 1] = py[k]!
+        }
+        ctx.drawPolyline(pts, stroke, lw, { cap: "round" })
+      } else {
+        ctx.beginPath()
+        traceLineRun(ctx, px, py, runLen, curve, true)
+        ctx.stroke(stroke, {
+          width: lw,
+          cap: "round",
+          join: "round",
+          dash: hasDash ? item.dash : undefined,
+        })
+      }
+    }
+
+    if (item.showPoints && runLen <= 512) {
+      const r = Math.max(1.5, item.pointRadius ?? 3)
+      const surface = ctx.resolveColor("surface")
+      for (let k = 0; k < runLen; k++) {
+        ctx.fillCircle(px[k]!, py[k]!, r + 1.25, surface)
+        ctx.fillCircle(px[k]!, py[k]!, r, stroke)
+      }
+    }
+  }
+}
+
 function drawCpuFallback(
   ctx: CanvasContext,
   size: Readonly<Size>,
@@ -66,7 +228,7 @@ function drawCpuFallback(
 ): void {
   const { width, height } = size
   const { domain: [xMin, xMax], slice } = window
-  if (slice.count < 2) return
+  if (slice.count < 1) return
   const [yMin] = resolvedYDomain
   const xScale = createLinearScale(window.domain, [0, width])
   const yScale = createLinearScale(resolvedYDomain, [height, 0])
@@ -77,7 +239,7 @@ function drawCpuFallback(
 
   for (let s = 0; s < series.length; s++) {
     const item = series[s]!
-    if (reduce) {
+    if (reduce && !needsVectorLineOverlay(item)) {
       const bins = Math.min(maxBins, Math.max(1, Math.ceil(width)))
       const reduced = reduceSeriesMinMax(x, item, slice, xMin, xMax, bins)
       const binW = width / reduced.binCount
@@ -142,43 +304,7 @@ function drawCpuFallback(
         }
       }
     } else {
-      const end = Math.min(slice.end, x.length, item.y.length)
-      const baseline = item.baseline !== undefined && Number.isFinite(item.baseline) ? item.baseline : yMin
-      const basePx = toY(baseline)
-      if (item.fill !== undefined) {
-        const fill = withAlpha(ctx.resolveColor(item.fill), item.fillOpacity ?? 0.22)
-        let i = slice.start
-        while (i < end) {
-          while (i < end && !Number.isFinite(item.y[i]!)) i++
-          const runStart = i
-          while (i < end && Number.isFinite(item.y[i]!)) i++
-          if (i - runStart >= 2) {
-            ctx.beginPath()
-            ctx.moveTo(toX(x[runStart]!), basePx)
-            for (let k = runStart; k < i; k++) ctx.lineTo(toX(x[k]!), toY(item.y[k]!))
-            ctx.lineTo(toX(x[i - 1]!), basePx)
-            ctx.closePath()
-            ctx.fill(fill)
-          }
-        }
-      }
-      const stroke = withAlpha(ctx.resolveColor(item.color), item.opacity ?? 1)
-      const lw = item.width ?? 1.5
-      let i = slice.start
-      while (i < end) {
-        while (i < end && !Number.isFinite(item.y[i]!)) i++
-        const runStart = i
-        while (i < end && Number.isFinite(item.y[i]!)) i++
-        const runLen = i - runStart
-        if (runLen >= 2) {
-          const pts = new Float32Array(runLen * 2)
-          for (let k = 0; k < runLen; k++) {
-            pts[k * 2] = toX(x[runStart + k]!)
-            pts[k * 2 + 1] = toY(item.y[runStart + k]!)
-          }
-          ctx.drawPolyline(pts, stroke, lw, { cap: "round" })
-        }
-      }
+      drawStyledLineSeries(ctx, item, x, slice, toX, toY, yMin, true)
     }
   }
 }
@@ -190,7 +316,7 @@ function drawCpuFallback(
  */
 export function Chart(props: ChartProps): Child {
   const [chartLocal, canvasRest] = splitProps(props, [
-    "x", "series", "xDomain", "yDomain", "inset", "reduction", "plotRef", "anchorRef",
+    "x", "series", "xDomain", "yDomain", "xScale", "yScale", "inset", "reduction", "plotRef", "anchorRef",
     "drawBackground", "drawOverlay", "children", "class", "classList",
   ])
   const resolvedClass = (): ClassValue => chartVariants({ class: chartLocal.class })
@@ -205,6 +331,12 @@ export function Chart(props: ChartProps): Child {
     series: readonly ChartSeries[]
     xDomain: ChartDomain | undefined
     yDomain: ChartDomain | undefined
+    xScale: ChartScaleOptions | undefined
+    yScale: ChartScaleOptions | undefined
+    projectedX: ChartColumn
+    projectedSeries: readonly ChartSeries[]
+    projectedXDomain: ChartDomain | undefined
+    projectedYDomain: ChartDomain | undefined
     window: ChartWindow
     resolvedYDomain: ChartDomain
   } | undefined
@@ -221,18 +353,36 @@ export function Chart(props: ChartProps): Child {
     const series = props.series
     const xDomain = props.xDomain
     const yDomain = props.yDomain
+    const xScale = props.xScale
+    const yScale = props.yScale
     if (
       cachedDomains &&
       cachedDomains.x === x &&
       cachedDomains.series === series &&
       cachedDomains.xDomain === xDomain &&
-      cachedDomains.yDomain === yDomain
+      cachedDomains.yDomain === yDomain &&
+      cachedDomains.xScale === xScale &&
+      cachedDomains.yScale === yScale
     ) {
       return cachedDomains
     }
-    const window = prepareChartWindow(x, xDomain, cachedDomains?.window)
-    const resolvedYDomain = resolveYDomain(series, window.slice, yDomain)
-    return cachedDomains = { x, series, xDomain, yDomain, window, resolvedYDomain }
+    const projected = projectChartInputsForScale(x, series, xDomain, yDomain, xScale, yScale)
+    const window = prepareChartWindow(projected.x, projected.xDomain, cachedDomains?.window)
+    const resolvedYDomain = resolveYDomain(projected.series, window.slice, projected.yDomain)
+    return cachedDomains = {
+      x,
+      series,
+      xDomain,
+      yDomain,
+      xScale,
+      yScale,
+      projectedX: projected.x,
+      projectedSeries: projected.series,
+      projectedXDomain: projected.xDomain,
+      projectedYDomain: projected.yDomain,
+      window,
+      resolvedYDomain,
+    }
   }
 
   const plotInset = () => props.inset ?? defaultChartInset
@@ -276,11 +426,13 @@ export function Chart(props: ChartProps): Child {
       activeHost = host
       engine = new ChartGpuEngine(host)
     }
+    const d = readChartDomains()
+    const gpuSeries = d.projectedSeries.filter(s => !needsVectorLineOverlay(s) || (s.kind === "line" && (!s.curve || s.curve === "linear") && !(s.dash && s.dash.length > 0)))
     const { handles, handlesChanged } = engine.sync({
-      x: props.x,
-      series: props.series,
-      xDomain: props.xDomain,
-      yDomain: props.yDomain,
+      x: d.projectedX,
+      series: gpuSeries,
+      xDomain: d.projectedXDomain,
+      yDomain: d.projectedYDomain,
       reduction: props.reduction,
       theme: themeSignal.get(),
     })
@@ -296,12 +448,24 @@ export function Chart(props: ChartProps): Child {
       for (let i = 0; i < handles.length; i++) {
         ctx.drawCustom?.(0, 0, size.width, size.height, handles[i]!)
       }
+      // Paint vector-styled overlays (dashed/step/smooth lines and point markers) on top of GPU passes.
+      const styled = props.series.some(needsVectorLineOverlay)
+      if (styled && size.width > 0 && size.height > 0 && props.x.length >= 1) {
+        const { projectedX, projectedSeries, window, resolvedYDomain } = readChartDomains()
+        const xScale = createLinearScale(window.domain, [0, size.width])
+        const yScale = createLinearScale(resolvedYDomain, [size.height, 0])
+        for (let i = 0; i < projectedSeries.length; i++) {
+          const item = projectedSeries[i]!
+          if (item.kind !== "line" || !needsVectorLineOverlay(item)) continue
+          const gpuDrewStroke = (!item.curve || item.curve === "linear") && !(item.dash && item.dash.length > 0)
+          drawStyledLineSeries(ctx, item, projectedX, window.slice, xScale.toRange, yScale.toRange, resolvedYDomain[0], !gpuDrewStroke)
+        }
+      }
       return
     }
-    const { x, series } = props
-    if (size.width <= 0 || size.height <= 0 || x.length < 2 || series.length === 0) return
-    const { window, resolvedYDomain } = readChartDomains()
-    drawCpuFallback(ctx, size, x, series, window, resolvedYDomain, props.reduction)
+    if (size.width <= 0 || size.height <= 0 || props.x.length < 1 || props.series.length === 0) return
+    const { projectedX, projectedSeries, window, resolvedYDomain } = readChartDomains()
+    drawCpuFallback(ctx, size, projectedX, projectedSeries, window, resolvedYDomain, props.reduction)
   }
 
   return (

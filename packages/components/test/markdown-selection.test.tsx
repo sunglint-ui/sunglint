@@ -15,7 +15,23 @@ function fixture() {
   const viewport = { width: 360, height: 440, scale: 1, visible: true, focused: true, dark: true }
   const copied: string[] = []
   const text: SceneOptions["text"] = {
-    clearCache: noop, prepareText: unexpected, wrapEditorText: unexpected, measureText: (_, value) => widthOf(value),
+    clearCache: noop,
+    prepareText(_, props, revision) {
+      const value = props.text
+      const font = props.font ?? "14px sans-serif"
+      const lines = value.split("\n")
+      const idealWidth = Math.max(0, ...lines.map(widthOf))
+      const cache = {
+        text: value, font, revision, idealWidth,
+        wrapped: undefined as { height: number; lines: { text: string }[] } | undefined,
+        wrap(_width: number, lineHeight: number) {
+          cache.wrapped = { height: lines.length * lineHeight, lines: lines.map(text => ({ text })) }
+          return true
+        },
+      }
+      return cache
+    },
+    wrapEditorText: unexpected, measureText: (_, value) => widthOf(value),
     prepareParagraph(_, props, revision) {
       const value = props.runs.map(run => run.text).join("")
       const font = props.font ?? "14px sans-serif"
@@ -55,7 +71,7 @@ function fixture() {
       return () => { pending = undefined }
     },
     lineTextures: {
-      emitText: unexpected, emitTextLine: unexpected,
+      emitText: noop, emitTextLine: noop,
       emitParagraph(target, line, _fragments, x) {
         target.beginLine()
         target.push(x, line.y, line.width, line.height, 0, 0, 1, 1, 0xffffffff, false, { id: 1, references: 0 })
@@ -63,7 +79,7 @@ function fixture() {
       },
       prune: noop, dispose: noop,
     },
-    imageTextures: { image: unexpected, svg: unexpected, prune: noop, dispose: noop },
+    imageTextures: { image: unexpected, svg: () => ({ id: 1, references: 0 }), prune: noop, dispose: noop },
     presenter: {
       render({ batches, tables }) {
         let order: Uint32Array | undefined

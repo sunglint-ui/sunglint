@@ -21,8 +21,8 @@ import { publishHostInput, type HostInput } from "./host-inputs"
 import { hostPropAction, mayFlipPaint } from "./host-prop-effects"
 import {
   beginBindingProbe, createBindingEffect, createRenderEffect, failBindingProbe, getOwner, hasDynamicProps,
-  needsBindingPromotion, Observation, onCleanup, promoteBindingProbe, readPropsSnapshot, runWithOwner, signal,
-  type Accessor, type Signal,
+  needsBindingPromotion, Observation, onCleanup, promoteBindingProbe, readPropsSnapshot, runWithOwner,
+  signal, type Accessor, type Signal,
 } from "./reactive"
 import { equalColorTransition, type ViewTransitionProp } from "./transition"
 import {
@@ -50,7 +50,6 @@ import {
   type ScrollViewProps, type SpacerProps, type TextProps, type TextSpec,
 } from "./views"
 
-const controlledProps = new WeakMap<HostNode, ControlledProps>()
 /** The `value + callback` pairs a host bridges into engine-writable signals. */
 class ControlledNumber {
   readonly signal: Signal<number>
@@ -102,8 +101,16 @@ const rectLayout = defineHostLayout({
 function equalFields(a: object, b: object, equal = (_key: string, left: unknown, right: unknown) => Object.is(left, right)): boolean {
   const left = a as Record<string, unknown>
   const right = b as Record<string, unknown>
-  for (const key of Object.keys(left)) if (!equal(key, left[key], right[key])) return false
-  for (const key of Object.keys(right)) if (!Object.hasOwn(left, key) && right[key] !== undefined) return false
+  const lkeys = Object.keys(left)
+  for (let i = 0; i < lkeys.length; i++) {
+    const key = lkeys[i]
+    if (!equal(key, left[key], right[key])) return false
+  }
+  const rkeys = Object.keys(right)
+  for (let i = 0; i < rkeys.length; i++) {
+    const key = rkeys[i]
+    if (!Object.hasOwn(left, key) && right[key] !== undefined) return false
+  }
   return true
 }
 
@@ -136,11 +143,11 @@ interface ControlledProps {
 }
 
 export function releaseScrollBindings(node: HostNode): void {
-  const bindings = controlledProps.get(node)
+  const bindings = node.controlledScroll as ControlledProps | undefined
   if (!bindings) return
   bindings.offset?.dispose()
   bindings.offsetX?.dispose()
-  controlledProps.delete(node)
+  node.controlledScroll = undefined
 }
 
 function syncMeasurement(tree: FineTree, node: HostNode, measureWidth: boolean, measureHeight = false): void {
@@ -165,8 +172,8 @@ function syncRectMeasurement(tree: FineTree, node: HostNode, { width, height, me
 }
 
 function controlledOf(node: HostNode): ControlledProps {
-  let controlled = controlledProps.get(node)
-  if (!controlled) controlledProps.set(node, controlled = {})
+  let controlled = node.controlledScroll as ControlledProps | undefined
+  if (!controlled) node.controlledScroll = controlled = {}
   return controlled
 }
 
@@ -394,7 +401,12 @@ function initHostNode(
   const scrollKind = kind === "scroll"
   let bridged: Record<string, unknown> | undefined
   if (scrollKind) {
-    for (const key of scrollOnlyKeys) if (key in props) { ;(bridged ??= {})[key] = props[key]; delete props[key] }
+    for (const key of scrollOnlyKeys) {
+      if (key in props) {
+        ;(bridged ??= {})[key] = props[key]
+        props[key] = undefined
+      }
+    }
   }
   const spec = createSpec(kind, props)
   const node = createHostNode(spec, overlay, scope, (staticCap ?? 0) | capOfHostSpec(spec))
@@ -812,7 +824,9 @@ function updateStyle(tree: FineTree, node: HostNode, value: unknown, field?: str
   if (field === undefined) {
     const next = value as RectStyle | undefined
     if (previous === next) return
-    if (previous && next && equalFields(previous, next, equalStyleField)) {
+    if (previous && next &&
+        (Object.is(previous.fill, next.fill) || (typeof previous.fill === "object" && typeof next.fill === "object")) &&
+        equalFields(previous, next, equalStyleField)) {
       if (!node.cowProps) initialProps.style = next
       return
     }
@@ -1239,6 +1253,57 @@ function fromSeed(factory: HostFactory, seed: Record<string, unknown>): HostNode
   return typeof factory === "function" ? factory(seed) : createHost(factory, seed)
 }
 
+/**
+ * Zero-Proxy fast path for host elements with dynamic compiled Tailwind classes (`mergeTwHostProps` without user
+ * `{...spread}`). Reads compiled Tailwind appearance props once per tick and diffs only those appearance keys,
+ * preserving disjoint static and bound host properties without `mergeProps` / `Proxy` / `WeakMap` overhead.
+ */
+export function createTwHost(
+  kind: HostKind,
+  read: () => Record<string, unknown>,
+  staticProps?: Record<string, unknown>,
+): HostNode {
+  const tree = currentTree()
+  const owner = getOwner()
+  let node: HostNode
+  let prevKeyCount = 0
+  createRenderEffect<Record<string, unknown>>(previous => {
+    const values = read()
+    if (previous) {
+      if (values === previous) return values
+      const vkeys = Object.keys(values)
+      let matchedPrev = 0
+      for (let i = 0; i < vkeys.length; i++) {
+        const key = vkeys[i]
+        const prevVal = previous[key]
+        const nextVal = values[key]
+        if (Object.hasOwn(previous, key)) matchedPrev++
+        if (!Object.is(prevVal, nextVal)) setHostProp(node, key, nextVal, tree)
+      }
+      if (matchedPrev < prevKeyCount) {
+        const pkeys = Object.keys(previous)
+        for (let i = 0; i < pkeys.length; i++) {
+          const key = pkeys[i]
+          if (!Object.hasOwn(values, key)) setHostProp(node, key, undefined, tree)
+        }
+      }
+      prevKeyCount = vkeys.length
+    } else {
+      const seed: Record<string, unknown> = {}
+      if (staticProps) {
+        const skeys = Object.keys(staticProps)
+        for (let i = 0; i < skeys.length; i++) seed[skeys[i]] = staticProps[skeys[i]]
+      }
+      const vkeys = Object.keys(values)
+      for (let i = 0; i < vkeys.length; i++) seed[vkeys[i]] = values[vkeys[i]]
+      prevKeyCount = vkeys.length
+      node = runWithOwner(owner, () => createHost(kind, seed))
+    }
+    return values
+  })
+  return node!
+}
+
 /** One observed snapshot seeds the host. Later snapshots update it, including keys added or removed. */
 export function createSpreadHost(factory: HostFactory, props: object, skip?: ReadonlySet<string>): HostNode {
   const tree = currentTree()
@@ -1253,8 +1318,15 @@ export function createSpreadHost(factory: HostFactory, props: object, skip?: Rea
     const values = unpackHostClassProps(rawValues, textHost)
     if (ownsText) resolveTextInput(values)
     if (previous) {
-      for (const key in values) setHostProp(node, key, values[key], tree)
-      for (const key in previous) {
+      const vkeys = Object.keys(values)
+      for (let i = 0; i < vkeys.length; i++) {
+        const key = vkeys[i]
+        const nextVal = values[key]
+        if (!Object.is(previous[key], nextVal)) setHostProp(node, key, nextVal, tree)
+      }
+      const pkeys = Object.keys(previous)
+      for (let i = 0; i < pkeys.length; i++) {
+        const key = pkeys[i]
         // The new text or runs field already replaced the whole content.
         if (!Object.hasOwn(values, key) && !(ownsText && textContentKeys.has(key))) setHostProp(node, key, undefined, tree)
       }

@@ -10,11 +10,11 @@ export { textFromChildren }
 export type { HostKind as FineHostKind } from "./host-primitives"
 export { append, appendBefore, createComponent, insert } from "./runtime/fine-slots"
 export {
-  bindEffect, bindProp, bindSlot, bindStyle, createHost, createSpreadHost, instantiateTemplate as instantiate,
+  bindEffect, bindProp, bindSlot, bindStyle, createHost, createSpreadHost, createTwHost, instantiateTemplate as instantiate,
   setBorderEdge, setCornerRadius, setHostProp, setHostStyle, setPaddingEdges, setSlot, setStateStyle, textContentKeys,
 } from "./runtime/host-props"
 export { compileSubtreeTemplate as template, type CompiledSubtreeTemplate, type SubtreeTemplateNodeSpec } from "./runtime/soa-store"
-export { mergeProps, selectKey } from "./runtime/reactive"
+export { enterUntracked, exitUntracked, mergeProps, selectKey } from "./runtime/reactive"
 export { readViewportRange, readViewportWidth } from "./runtime/context"
 export { readDarkMode } from "./runtime/theme-fields"
 

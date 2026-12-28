@@ -39,12 +39,12 @@ export {
   ChartRootContext, ChartSubplotContext, useChartRoot, useChartSubplot, useOptionalChartSubplot,
   type ChartHoverState, type ChartPlotClickEvent, type ChartPointSample, type ChartRootContextValue,
   type ChartSeriesKind, type ChartSeriesMeta, type ChartSeriesSampler, type ChartSubplotContextValue,
-  type ChartSubplotSnapshot,
+  type ChartSubplotSnapshot, type ChartYAxisSide,
 } from "./chart/context"
 export {
   prepareChartWindow, reduceSeriesMinMax, resolveReductionOptions, resolveYDomain, shouldReduceViewport, visibleSlice,
-  type ChartBandSeries, type ChartColumn, type ChartDomain, type ChartLineSeries, type ChartReductionMode,
-  type ChartReductionOptions, type ChartSeries, type ChartWindow,
+  type ChartBandSeries, type ChartColumn, type ChartDomain, type ChartLineCurve, type ChartLineSeries,
+  type ChartReductionMode, type ChartReductionOptions, type ChartSeries, type ChartWindow,
 } from "./chart/data"
 export {
   createChartDataLayout, createChartStackLayout, createSubplotFrameLayout, projectDataRegion,
@@ -182,15 +182,69 @@ export {
   Label, labelTextVariants, labelVariants,
   type LabelProps,
 } from "./label"
+export { createHeadingSlugger } from "./markdown/extras"
 export {
   LazyMarkdown, Markdown,
   type LazyMarkdownProps, type MarkdownProps,
 } from "./markdown/markdown"
-export { parseMarkdown, type MarkdownDocument } from "./markdown/parser"
 export {
-  LazyMarkdownView, MarkdownView, extractMarkdownHeadings, markdownViewVariants,
-  type LazyMarkdownViewProps, type MarkdownCodeBlock, type MarkdownHeading, type MarkdownImage, type MarkdownViewProps,
+  parseMarkdown,
+  type MarkdownBlock, type MarkdownDocument,
+  type MarkdownInline, type MarkdownInlineMath, type MarkdownMathBlock,
+} from "./markdown/parser"
+export { mathPlugin } from "./markdown/math-plugin"
+export type { MarkdownPlugin, MarkdownPluginBlockProps, MarkdownPluginInlineStyle, MarkdownPluginStyle } from "./markdown/plugin"
+export {
+  LazyMarkdownView, MarkdownView, extractMarkdownBlockAnchors, extractMarkdownHeadings,
+  findBlockAnchorForLine, markdownViewVariants,
+  type LazyMarkdownViewProps, type MarkdownBlockAnchor, type MarkdownCodeBlock,
+  type MarkdownHeading, type MarkdownImage, type MarkdownViewProps,
 } from "./markdown/view"
+export {
+  ChartBoxPlotSeries, ChartColorBar, ChartHeatmapSeries, ChartIntervalSeries, ChartStackedAreaSeries,
+  type ChartBoxPlotHit, type ChartBoxPlotItem, type ChartBoxPlotSeriesProps, type ChartColorBarProps,
+  type ChartHeatmapHit, type ChartHeatmapSeriesProps, type ChartIntervalHit, type ChartIntervalItem,
+  type ChartIntervalSeriesProps, type ChartStackedAreaItem, type ChartStackedAreaSeriesProps,
+} from "./chart/advanced-series"
+export {
+  exportChartCsv, exportSeriesSvg,
+  type ChartCsvColumn, type ChartCsvExportOptions, type ChartSvgExportSpec, type ChartSvgSeriesSpec,
+} from "./chart/export"
+export {
+  PieChart,
+  type PieChartProps, type PieChartSlice, type PieChartSliceHit,
+} from "./chart/pie"
+export {
+  AreaChart, BarChart, BoxPlotChart, GanttChart, HeatmapChart, LineChart, ScatterChart, Sparkline,
+  type AreaChartProps, type AreaChartSeriesInput, type BarChartProps, type BarChartSeriesInput,
+  type BoxPlotChartProps, type GanttChartProps, type HeatmapChartProps, type LineChartProps,
+  type LineChartSeriesInput, type ScatterChartProps, type ScatterChartSeriesInput, type SparklineProps,
+} from "./chart/presets"
+export {
+  RadarChart,
+  type RadarChartAxis, type RadarChartProps,
+  type RadarChartSeries, type RadarChartVertexHit,
+} from "./chart/radar"
+export { DiagramViewport, type DiagramViewportProps } from "./diagram/viewport"
+export {
+  Flowchart,
+  type FlowchartEdgeInput, type FlowchartNodeInput, type FlowchartProps,
+} from "./diagram/flowchart"
+export { SequenceDiagram, type SequenceDiagramProps } from "./diagram/sequence"
+export type {
+  SequenceArrowKind, SequenceBlockKind, SequenceBlockSection, SequenceLineStyle, SequenceParticipant,
+  SequenceParticipantKind, SequenceStatement,
+} from "./diagram/sequence-engine"
+export { StateDiagram, type StateDiagramProps } from "./diagram/state"
+export type {
+  MermaidCompositeState, MermaidStateNode, MermaidStateTransition, StateNodeKind,
+} from "./diagram/state-engine"
+export type {
+  FlowchartDirection, MermaidArrowHead, MermaidEdgeStyle, MermaidNodeShape, MermaidStyleSpec, MermaidSubgraph,
+} from "./diagram/mermaid-parser"
+export { mermaidPlugin } from "./diagram/mermaid-plugin"
+export { MermaidDiagram, type MermaidDiagramProps } from "./diagram/mermaid"
+export { MathBlock, MathView, type MathBlockProps, type MathViewProps } from "./markdown/latex-view"
 export {
   Modal, ModalCloseButton, defaultModalTransition, modalCloseButtonVariants,
   type ModalCloseButtonProps, type ModalProps,

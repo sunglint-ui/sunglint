@@ -22,13 +22,30 @@ const DISPOSED = 3
 type NodeState = typeof CLEAN | typeof CHECK | typeof DIRTY | typeof DISPOSED
 
 interface SourceNode {
-  observers?: Observer | Set<Observer>
+  observer: Observer | null
+  observers: Set<Observer> | null
   onUnsubscribe?: () => void
 }
 
-interface SignalNode<T> extends SourceNode {
+abstract class ReactiveSource implements SourceNode {
+  observer: Observer | null = null
+  observers: Set<Observer> | null = null
+  onUnsubscribe: (() => void) | undefined
+
+  constructor(onUnsubscribe?: () => void) {
+    this.onUnsubscribe = onUnsubscribe
+  }
+}
+
+class SignalSource<T> extends ReactiveSource {
   value: T
   readonly equals: false | ((prev: T, next: T) => boolean)
+
+  constructor(value: T, equals: false | ((prev: T, next: T) => boolean)) {
+    super(undefined)
+    this.value = value
+    this.equals = equals
+  }
 }
 
 /** What a computation and an `Observation` share: the sources they read, in read order. */
@@ -39,6 +56,77 @@ interface Tracker {
   sourceIndex: number
   /** Set while it runs, so notifications from sources it has not read again yet can be told apart. */
   running?: boolean
+}
+
+const emptySources: SourceNode[] = []
+
+/** Shared monomorphic tracker base so `Observation`, `ReactiveOwner`, and `Computation` occupy identical slot offsets in Bun AOT. */
+abstract class TrackerNode implements Tracker {
+  readonly kind: "memo" | "render" | "effect" | "observation" | "owner"
+  sources: SourceNode[]
+  sourceIndex = 0
+  running = false
+
+  constructor(kind: "memo" | "render" | "effect" | "observation" | "owner", sources: SourceNode[]) {
+    this.kind = kind
+    this.sources = sources
+  }
+}
+
+class ReactiveOwner extends TrackerNode implements Owner {
+  parent: Owner | undefined
+  children: Owner[] | undefined = undefined
+  cleanups: (() => void)[] | undefined = undefined
+  context: Map<symbol, unknown> | undefined
+  effectQueue: EffectQueue | undefined
+  errorHandler: ((error: unknown) => void) | undefined
+  syncErrorScope: boolean
+  disposed = false
+
+  constructor(
+    parent: Owner | undefined,
+    context: Map<symbol, unknown> | undefined,
+    effectQueue: EffectQueue | undefined,
+    errorHandler: ((error: unknown) => void) | undefined = undefined,
+    syncErrorScope = false,
+    kind: "memo" | "render" | "effect" | "owner" = "owner",
+    sources: SourceNode[] = emptySources,
+  ) {
+    super(kind, sources)
+    this.parent = parent
+    this.context = context
+    this.effectQueue = effectQueue
+    this.errorHandler = errorHandler
+    this.syncErrorScope = syncErrorScope
+  }
+}
+
+class Computation extends ReactiveOwner implements ComputationNode {
+  declare readonly kind: "memo" | "render" | "effect"
+  observer: Observer | null = null
+  observers: Set<Observer> | null = null
+  onUnsubscribe: (() => void) | undefined = undefined
+  fn: (prev: unknown) => unknown
+  readonly equals: false | ((prev: unknown, next: unknown) => boolean)
+  value: unknown
+  state: NodeState
+  scheduled = false
+  computed = false
+
+  constructor(
+    kind: "memo" | "render" | "effect",
+    parent: Owner | undefined,
+    fn: (prev: unknown) => unknown,
+    equals: false | ((prev: unknown, next: unknown) => boolean),
+    value: unknown,
+    state: NodeState,
+  ) {
+    super(parent, parent?.context, parent?.effectQueue, undefined, false, kind, [])
+    this.fn = fn
+    this.equals = equals
+    this.value = value
+    this.state = state
+  }
 }
 
 type Observer = ComputationNode | Observation
@@ -66,7 +154,7 @@ interface ComputationNode extends Owner, SourceNode, Tracker {
 }
 
 let activeOwner: Owner | undefined
-let activeObserver: Observer | undefined
+let activeObserver: Observer | null = null
 let flushingRender = false
 let runningEffects = 0
 let deferredFlushScheduled = false
@@ -100,43 +188,51 @@ function attachToOwner(owner: Owner | undefined, child: Owner): void {
   list.push(child)
 }
 
-// Keep the common single subscription inline. A Set preserves insertion order when more readers join.
+// Keep the common single subscription inline. A Set preserves insertion order when more readers join, and its live
+// iteration skips readers that leave and visits readers that join.
 function hasObserver(source: SourceNode, observer: Observer): boolean {
-  const current = source.observers
-  return current === observer || (current instanceof Set && current.has(observer))
+  return source.observer === observer || (source.observers !== null && source.observers.has(observer))
 }
 
 function addObserver(source: SourceNode, observer: Observer): void {
-  const current = source.observers
-  if (current instanceof Set) current.add(observer)
-  else source.observers = current ? new Set([current, observer]) : observer
+  if (source.observers !== null) source.observers.add(observer)
+  else if (source.observer === null) source.observer = observer
+  else if (source.observer !== observer) shareObservers(source, source.observer).add(observer)
+}
+
+function shareObservers(source: SourceNode, first: Observer): Set<Observer> {
+  source.observer = null
+  return source.observers = new Set([first])
 }
 
 function removeObserver(source: SourceNode, observer: Observer): void {
-  const current = source.observers
-  if (current instanceof Set) {
-    // A live Set iteration can still see new readers after the last one leaves.
-    if (!current.delete(observer) || current.size) return
-  } else if (current === observer) source.observers = undefined
+  if (source.observers !== null) {
+    // A live iteration can still see new readers after the last one leaves.
+    if (!source.observers.delete(observer) || source.observers.size) return
+  } else if (source.observer === observer) source.observer = null
   else return
   source.onUnsubscribe?.()
 }
 
-function visitMemoObservers(source: SourceNode, visit: (observer: Observer, source: SourceNode) => void): void {
+function visitMemoObservers(source: SourceNode, confirm: boolean): void {
   let observers = source.observers
-  if (!observers) return
-  if (!(observers instanceof Set)) {
+  if (observers === null) {
+    const single = source.observer
+    if (single === null) return
     // Marking a memo can reach a user effect whose queue synchronously wakes its host.
     // Keep the live iteration when that callback can subscribe or remove readers during a batch.
-    const mayWake = observers.kind === "memo" || (observers.kind === "effect" && observers.effectQueue)
+    const mayWake = single.kind === "memo" || (single.kind === "effect" && single.effectQueue)
     if (!batched || !mayWake) {
-      visit(observers, source)
+      if (confirm) confirmChange(single, source)
+      else markDownstream(single, CHECK, source)
       return
     }
-    observers = new Set([observers])
-    source.observers = observers
+    observers = shareObservers(source, single)
   }
-  for (const observer of batched ? observers : [...observers]) visit(observer, source)
+  for (const observer of batched ? observers : [...observers]) {
+    if (confirm) confirmChange(observer, source)
+    else markDownstream(observer, CHECK, source)
+  }
 }
 
 function dropSourcesFrom(node: Tracker & Observer, from: number): void {
@@ -170,13 +266,12 @@ function cleanOwnerChildren(owner: Owner): void {
 export function disposeOwner(owner: Owner): void {
   if (owner.disposed) return
   owner.disposed = true
-  const comp = owner as Partial<ComputationNode>
-  if (comp.kind !== undefined) {
-    const node = owner as ComputationNode
-    node.state = DISPOSED
-    unsubscribeSources(node)
-    if (node.observers instanceof Set) node.observers.clear()
-    node.observers = undefined
+  if (owner instanceof Computation) {
+    owner.state = DISPOSED
+    unsubscribeSources(owner)
+    owner.observers?.clear()
+    owner.observer = null
+    owner.observers = null
   }
   cleanOwnerChildren(owner)
 }
@@ -275,21 +370,17 @@ function markDownstream(node: Observer, state: typeof CHECK | typeof DIRTY, sour
   }
   node.state = state
   if (node.kind === "memo") {
-    visitMemoObservers(node, markForCheck)
+    visitMemoObservers(node, false)
   } else {
     scheduleEffect(node)
   }
-}
-
-function markForCheck(observer: Observer, source: SourceNode): void {
-  markDownstream(observer, CHECK, source)
 }
 
 function confirmChange(observer: Observer, source: SourceNode): void {
   if (observer.kind === "observation") notifyObservation(observer, source)
   else if (observer.state < DIRTY && !staleSubscription(observer, source)) {
     observer.state = DIRTY
-    if (observer.kind === "memo") visitMemoObservers(observer, markForCheck)
+    if (observer.kind === "memo") visitMemoObservers(observer, false)
     else scheduleEffect(observer)
   }
 }
@@ -364,7 +455,7 @@ function runComputation(node: ComputationNode): void {
     const changed = node.equals === false || !node.computed || !node.equals(prev, nextValue)
     node.computed = true
     node.value = nextValue
-    if (changed) visitMemoObservers(node, confirmChange)
+    if (changed) visitMemoObservers(node, true)
   } else {
     node.value = nextValue
   }
@@ -446,7 +537,7 @@ function flushReactive(): void {
 /** Execute `fn` without tracking any reactive reads. */
 export function untracked<T>(fn: () => T): T {
   const prevObserver = activeObserver
-  activeObserver = undefined
+  activeObserver = null
   try {
     return fn()
   } finally {
@@ -502,11 +593,10 @@ export function batch<T>(write: () => T): T {
  * effect runs before every observer of the write, such as a memo the effect reads through, has been marked stale.
  */
 function notifyObservers(node: SourceNode): void {
-  const observers = node.observers
-  if (!observers) return
-  let observer: Observer
-  if (observers instanceof Set) {
-    if (!observers.size) return
+  let observer = node.observer
+  if (observer === null) {
+    const observers = node.observers
+    if (observers === null || !observers.size) return
     if (observers.size > 1) {
       batch(() => {
         for (const entry of [...observers]) markDownstream(entry, DIRTY, node)
@@ -514,7 +604,7 @@ function notifyObservers(node: SourceNode): void {
       return
     }
     observer = observers.values().next().value!
-  } else observer = observers
+  }
 
   if (batched) markDownstream(observer, DIRTY, node)
   else if (observer.kind === "memo") batch(() => markDownstream(observer, DIRTY, node))
@@ -528,17 +618,16 @@ function notifyObservers(node: SourceNode): void {
 }
 
 /** A dependency tracker for engine code: `run` records the signals and memos a read uses, and any of them changing calls `invalidate`. */
-export class Observation implements Tracker {
-  readonly kind = "observation"
-  sources: SourceNode[] = []
-  sourceIndex = 0
-  running = false
+export class Observation extends TrackerNode {
+  declare readonly kind: "observation"
   private runs = 0
   private activeRun = 0
 
-  constructor(readonly invalidate: () => void) {}
+  constructor(readonly invalidate: () => void) {
+    super("observation", [])
+  }
 
-  begin(): Observer | undefined {
+  begin(): Observer | null {
     if (this.running) this.clear()
     this.activeRun = ++this.runs
     this.sourceIndex = 0
@@ -548,8 +637,8 @@ export class Observation implements Tracker {
     return prevObserver
   }
 
-  end(prevObserver: Observer | undefined, run = this.activeRun): void {
-    activeObserver = prevObserver
+  end(prevObserver: Observer | null | undefined, run = this.activeRun): void {
+    activeObserver = prevObserver ?? null
     if (prevObserver !== this) this.running = false
     // A `clear` during the read keeps what the read subscribed after it.
     if (this.runs === run && this.sources.length > this.sourceIndex) {
@@ -605,7 +694,7 @@ export function observe(read: () => void): () => void {
 
 /** A signal object with `get` and `set`, for engine code. A value equal by `Object.is` notifies nobody. */
 export function signal<T>(initial: T): Signal<T> {
-  const node: SignalNode<T> = { value: initial, equals: defaultEquals }
+  const node = new SignalSource<T>(initial, defaultEquals)
   return {
     get() {
       trackSource(node)
@@ -624,12 +713,27 @@ export function getOwner(): Owner | undefined {
   return activeOwner
 }
 
+/**
+ * Suspend reactive tracking and return the previous active observer.
+ * Pair with `exitUntracked` in a `finally` block (used by compiled direct component calls).
+ */
+export function enterUntracked(): Observer | null {
+  const prev = activeObserver
+  activeObserver = null
+  return prev
+}
+
+/** Restore the active observer returned by `enterUntracked()`. */
+export function exitUntracked(prev: Observer | null): void {
+  activeObserver = prev
+}
+
 /** Run `fn` synchronously under a specific `Owner` without tracking reads. */
 export function runWithOwner<T>(owner: Owner | undefined, fn: () => T): T {
   const prevOwner = activeOwner
   const prevObserver = activeObserver
   activeOwner = owner
-  activeObserver = undefined
+  activeObserver = null
   try {
     return fn()
   } finally {
@@ -639,7 +743,7 @@ export function runWithOwner<T>(owner: Owner | undefined, fn: () => T): T {
 }
 
 function childOwner(parent: Owner | undefined): Owner {
-  return { parent, context: parent?.context, effectQueue: parent?.effectQueue, disposed: false }
+  return new ReactiveOwner(parent, parent?.context, parent?.effectQueue)
 }
 
 /**
@@ -651,7 +755,7 @@ function runRoot<T>(root: Owner, tracked: boolean, fn: (dispose: () => void, own
   const prevOwner = activeOwner
   const prevObserver = activeObserver
   activeOwner = root
-  if (!tracked) activeObserver = undefined
+  if (!tracked) activeObserver = null
   try {
     return fn(dispose, root)
   } catch (error) {
@@ -678,20 +782,13 @@ export function createTrackedRoot<T>(fn: (dispose: () => void, owner: Owner) => 
 
 /** @internal Create a root Owner attached to a FineTree's post-frame EffectQueue. */
 export function createTreeRoot<T>(effectQueue: EffectQueue, fn: (dispose: () => void, owner: Owner) => T): T {
-  return runRoot({ effectQueue, disposed: false }, false, fn)
+  return runRoot(new ReactiveOwner(undefined, undefined, effectQueue), false, fn)
 }
 
 /** Run `fn` inside a child ownership scope that routes synchronous and reactive descendant errors to `handler`. */
 export function catchError<T>(fn: () => T, handler: (error: unknown) => void): T | undefined {
   const parent = activeOwner
-  const scope: Owner = {
-    parent,
-    context: parent?.context,
-    effectQueue: parent?.effectQueue,
-    errorHandler: handler,
-    syncErrorScope: true,
-    disposed: false,
-  }
+  const scope = new ReactiveOwner(parent, parent?.context, parent?.effectQueue, handler, true)
   attachToOwner(parent, scope)
   const prevOwner = activeOwner
   activeOwner = scope
@@ -725,10 +822,7 @@ export function createSignal<T = undefined>(): SignalTuple<T | undefined>
 /** Create a fine-grained reactive signal returning a `[get, set]` accessor/setter tuple. */
 export function createSignal<T>(initial: T, options?: SignalOptions<T>): SignalTuple<T>
 export function createSignal<T>(initial?: T, options?: SignalOptions<T>): SignalTuple<T> {
-  const node: SignalNode<T> = {
-    value: initial as T,
-    equals: options?.equals ?? defaultEquals,
-  }
+  const node = new SignalSource<T>(initial as T, options?.equals ?? defaultEquals)
   const get: Accessor<T> = () => {
     trackSource(node)
     return node.value
@@ -750,19 +844,14 @@ function createComputation<T>(
   equals: false | ((prev: T, next: T) => boolean) = false,
 ): ComputationNode {
   const parent = activeOwner
-  const node: ComputationNode = {
+  const node = new Computation(
     kind,
     parent,
-    context: parent?.context,
-    effectQueue: parent?.effectQueue,
-    disposed: false,
-    fn: fn as (prev: unknown) => unknown,
-    equals: equals as false | ((prev: unknown, next: unknown) => boolean),
-    value: initial,
-    state: DIRTY,
-    sources: [],
-    sourceIndex: 0,
-  }
+    fn as (prev: unknown) => unknown,
+    equals as false | ((prev: unknown, next: unknown) => boolean),
+    initial,
+    DIRTY,
+  )
   attachToOwner(parent, node)
   return node
 }
@@ -794,7 +883,7 @@ function noopBinding(): void {}
 interface BindingProbeState {
   readonly node: ComputationNode
   prevOwner: Owner | undefined
-  prevObserver: Observer | undefined
+  prevObserver: Observer | null
 }
 
 const bindingProbePool: BindingProbeState[] = []
@@ -816,7 +905,8 @@ function recycleBindingProbe(probe: BindingProbeState): void {
   node.effectQueue = undefined
   node.children = undefined
   node.cleanups = undefined
-  node.observers = undefined
+  node.observer = null
+  node.observers = null
   node.fn = noopBinding
   node.sources.length = 0
   node.sourceIndex = 0
@@ -825,7 +915,7 @@ function recycleBindingProbe(probe: BindingProbeState): void {
   node.disposed = false
   node.state = CLEAN
   probe.prevOwner = undefined
-  probe.prevObserver = undefined
+  probe.prevObserver = null
   if (bindingProbePool.length < 16) bindingProbePool.push(probe)
 }
 
@@ -849,23 +939,12 @@ export function beginBindingProbe(): BindingProbeState | undefined {
     node.scheduled = false
     node.running = true
   } else {
+    const node = new Computation("render", parent, noopBinding, false, undefined, CLEAN)
+    node.running = true
     probe = {
-      node: {
-        kind: "render",
-        parent,
-        context: parent?.context,
-        effectQueue: parent?.effectQueue,
-        disposed: false,
-        fn: noopBinding,
-        equals: false,
-        value: undefined,
-        state: CLEAN,
-        sources: [],
-        sourceIndex: 0,
-        running: true,
-      },
+      node,
       prevOwner: undefined,
-      prevObserver: undefined,
+      prevObserver: null,
     }
   }
   probe.prevOwner = activeOwner
@@ -900,7 +979,7 @@ export function promoteBindingProbe(probe: BindingProbeState, fn: () => void): v
   const node = probe.node
   node.fn = fn
   probe.prevOwner = undefined
-  probe.prevObserver = undefined
+  probe.prevObserver = null
   attachToOwner(node.parent, node)
   finishBindingEffectRun()
 }
@@ -917,7 +996,7 @@ export function failBindingProbe(probe: BindingProbeState, failure: unknown, fn:
     if (node.sources.length > 0 || node.scheduled) {
       node.fn = fn
       probe.prevOwner = undefined
-      probe.prevObserver = undefined
+      probe.prevObserver = null
       attachToOwner(node.parent, node)
     } else {
       recycleBindingProbe(probe)
@@ -964,10 +1043,16 @@ export function onMount(fn: () => void): void {
 
 const unreadKeyValue = Symbol()
 
-interface KeySource<Key, Value> extends SourceNode {
+class KeySource<Key, Value> extends ReactiveSource {
   readonly key: Key
   value: Value | typeof unreadKeyValue
-  version?: number
+  version: number | undefined = undefined
+
+  constructor(key: Key, value: Value | typeof unreadKeyValue, onUnsubscribe: () => void) {
+    super(onUnsubscribe)
+    this.key = key
+    this.value = value
+  }
 }
 
 function superseded(current: number | undefined, version: number | undefined): boolean {
@@ -988,14 +1073,11 @@ export class KeyedSources<Key, Value> {
     if (!observer) return read(key)
     let source = this.sources.get(key)
     if (!source) {
-      const created: KeySource<Key, Value> = {
-        key, value: unreadKeyValue,
-        onUnsubscribe: () => {
-          this.sources.delete(key)
-          this.takePending(created)
-          if (this.sources.size === 0) this.onEmpty?.()
-        },
-      }
+      const created = new KeySource<Key, Value>(key, unreadKeyValue, () => {
+        this.sources.delete(key)
+        this.takePending(created)
+        if (this.sources.size === 0) this.onEmpty?.()
+      })
       source = created
       this.sources.set(key, source)
     }
@@ -1224,12 +1306,7 @@ export function createReactiveContext<T>(defaultValue: T): ReactiveContext<T> {
       const value = createMemo(() => props.value)
       createRenderEffect(value)
       nextContext.set(id, value)
-      const scope: Owner = {
-        parent,
-        context: nextContext,
-        effectQueue: parent?.effectQueue,
-        disposed: false,
-      }
+      const scope = new ReactiveOwner(parent, nextContext, parent?.effectQueue)
       attachToOwner(parent, scope)
       return runWithOwner(scope, () =>
         !("children" in props)
@@ -1279,15 +1356,31 @@ interface PropSources {
   sources: readonly MergeSource[]
   omit?: ReadonlySet<PropertyKey>
 }
-const dynamicProps = new WeakMap<object, PropSources>()
+const DYNAMIC_PROPS = Symbol("sunglint.dynamicProps")
 
-export function hasDynamicProps(props: object): boolean { return dynamicProps.has(props) }
+function dynamicPropsOf(props: object): PropSources | undefined {
+  return (props as { readonly [DYNAMIC_PROPS]?: PropSources })[DYNAMIC_PROPS]
+}
+
+export function hasDynamicProps(props: object): boolean { return dynamicPropsOf(props) !== undefined }
 
 type ResolvedMergeSource<S> = S extends () => infer R ? Exclude<R, undefined> : Exclude<S, undefined>
 
 function resolveMergeSource(source: MergeSource): Record<PropertyKey, unknown> | undefined {
   const resolved = typeof source === "function" ? (source as () => object | undefined)() : source
   return typeof resolved === "object" && resolved !== null ? resolved as Record<PropertyKey, unknown> : undefined
+}
+
+function mergeStyleRecord(
+  base: Record<string, unknown>,
+  top: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  const bkeys = Object.keys(base)
+  for (let i = 0; i < bkeys.length; i++) out[bkeys[i]] = base[bkeys[i]]
+  const tkeys = Object.keys(top)
+  for (let i = 0; i < tkeys.length; i++) out[tkeys[i]] = top[tkeys[i]]
+  return out
 }
 
 export function readMergedKey(sources: readonly MergeSource[], key: PropertyKey): unknown {
@@ -1302,8 +1395,8 @@ export function readMergedKey(sources: readonly MergeSource[], key: PropertyKey)
       if (!merged) {
         merged = value
       } else {
-        // `merged` still points at a source's object: copy before the first combination.
-        merged = { ...value, ...merged }
+        // `merged` still points at a source's object: copy before the first combination without spread shape-change.
+        merged = mergeStyleRecord(value, merged)
       }
     }
   }
@@ -1330,41 +1423,40 @@ function keysOfSources(sources: readonly MergeSource[], omit?: ReadonlySet<Prope
 }
 
 function propsFrom(sources: readonly MergeSource[], omit?: ReadonlySet<PropertyKey>): Record<PropertyKey, unknown> {
-  if (!sources.some(source => typeof source === "function" || (source && dynamicProps.has(source)))) {
+  if (!sources.some(source => typeof source === "function" || (source && dynamicPropsOf(source) !== undefined))) {
     const props: Record<PropertyKey, unknown> = {}
     for (const key of keysOfSources(sources, omit)) defineLazyGetter(props, key, () => readMergedKey(sources, key))
     return props
   }
+  const view: PropSources = { sources, omit }
   const has = (key: PropertyKey) => {
-    if (omit?.has(key)) return false
+    if (key === DYNAMIC_PROPS || omit?.has(key)) return false
     for (let i = sources.length - 1; i >= 0; i--) {
       const object = resolveMergeSource(sources[i])
       if (object && key in object) return true
     }
     return false
   }
-  const proxy = new Proxy({}, {
-    get: (_, key) => omit?.has(key) ? undefined : readMergedKey(sources, key),
+  return new Proxy({}, {
+    get: (_, key) => key === DYNAMIC_PROPS ? view : (omit?.has(key) ? undefined : readMergedKey(sources, key)),
     has: (_, key) => has(key),
     ownKeys: () => [...keysOfSources(sources, omit)],
     getOwnPropertyDescriptor(_, key) {
       if (has(key)) return { enumerable: true, configurable: true, get: () => readMergedKey(sources, key) }
     },
   })
-  dynamicProps.set(proxy, { sources, omit })
-  return proxy
 }
 
 /** Fix the key set for this read, preserving getter laziness and the precedence of nested merges. */
 function resolveHostSource(source: MergeSource): Record<PropertyKey, unknown> | undefined {
   const object = resolveMergeSource(source)
-  const view = object && dynamicProps.get(object)
+  const view = object && dynamicPropsOf(object)
   return view ? propsFrom(view.sources.map(resolveHostSource), view.omit) : object
 }
 
 /** Resolve each spread once for this snapshot. Skipped keys and shadowed getters stay unevaluated. */
 export function readPropsSnapshot(props: object, skip: ReadonlySet<string>): Record<string, unknown> {
-  const view = dynamicProps.get(props)
+  const view = dynamicPropsOf(props)
   const values: Record<string, unknown> = {}
   if (view) {
     const sources = view.sources.map(resolveHostSource)

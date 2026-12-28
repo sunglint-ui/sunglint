@@ -291,4 +291,28 @@ describe("@sunglint/components/fsm interact bidirectional subscription invariant
       dispose()
     })
   })
+
+  test("a pressable binding works in parts: destructured, passed on, or spread into another object", () => {
+    createRoot((dispose) => {
+      const presses: string[] = []
+      const disabled = { current: false }
+      const press = usePressable({ onPress: (event) => presses.push(event.source), disabled: () => disabled.current })
+      const { activate } = press
+      const copy = { ...press }
+      expect(activate("keyboard")).toBe(true)
+      expect(copy.activate()).toBe(true)
+      expect(presses).toEqual(["keyboard", "programmatic"])
+      expect(copy.holdProgress).toBe(press.holdProgress)
+      expect(copy.pressure).toBe(press.pressure)
+      const { connect } = press
+      for (const attach of [connect, copy.connect]) {
+        const host = createMockTarget()
+        attach(host.target)
+        expect(host.count("pointerdown")).toBeGreaterThan(0)
+      }
+      disabled.current = true
+      expect(activate()).toBe(false)
+      dispose()
+    })
+  })
 })

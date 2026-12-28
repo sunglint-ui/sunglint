@@ -137,6 +137,12 @@ export interface HostNode extends NodeState {
   presentationOverride?: Pick<ViewStateStyle, "opacity" | "transform"> & { readonly visibility?: "visible" | "hidden" }
   naturalHeight?: number
   paintHeight?: number
+  /** Optional dynamic slot segment table owned by `fine-slots.ts` (replaces hot `WeakMap` lookup). */
+  containerSlots?: { readonly segments: (HostNode | FineSlot)[]; ownersDirty: boolean }
+  /** Optional scroll controlled-number bindings owned by `host-props.ts` (replaces `WeakMap` lookup). */
+  controlledScroll?: unknown
+  /** Optional reactive layout-value slots owned by `LayoutValues` (replaces `WeakMap` lookup). */
+  layoutValueSlots?: unknown
   /** The layout epoch in which this subtree was last laid out without an invalidation since. See `LayoutCache`. */
   layoutValid?: number
   layoutMemo?: LayoutMemo
@@ -273,6 +279,7 @@ class ProjectedHostNode implements HostNode {
   private _flags = 0
   private _children: HostNode[]
   private _layoutChildren: HostNode[]
+  containerSlots: { readonly segments: (HostNode | FineSlot)[]; ownersDirty: boolean } | undefined = undefined
 
   // Cold / rare fields: zero own-property slots allocated on common static/leaf nodes until actually needed.
   declare private _padding?: ContentPadding
@@ -293,6 +300,8 @@ class ProjectedHostNode implements HostNode {
   declare templateElidedSlots?: readonly (number | HostNode)[]
   declare rustTemplateOwned?: boolean
   declare templateStage2?: RustTemplateStage2Instance
+  declare controlledScroll?: unknown
+  declare layoutValueSlots?: unknown
 
   constructor(
     spec: HostSpec,

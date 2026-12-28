@@ -1,8 +1,8 @@
 /** @jsxImportSource @sunglint/ui */
 import {
-  Col, Rect, ThemeContext, createSignal, untracked, useContext, withAlpha,
-  type Child, type ClassList, type ClassValue, type ContainerProps, type KeyInputEvent, type PaintColor,
-  type PointerInputEvent, type StyleVars, type ThemeColor, type ViewId,
+  Col, Rect, ThemeContext, createEffect, createSignal, untracked, useContext, withAlpha,
+  type Child, type ClassList, type ClassValue, type ContainerProps, type EditorTextLayout, type KeyInputEvent,
+  type PaintColor, type PointerInputEvent, type StyleVars, type ThemeColor, type ViewId,
 } from "@sunglint/ui"
 import { cva, defaultMonoFamily, type DesignTheme } from "@sunglint/tailwind"
 import { pointerSessionInteract } from "./interact-hooks"
@@ -68,6 +68,8 @@ export interface CodeEditorHandle {
   readonly focus: () => void
   /** Select a range and scroll its end into view. */
   readonly select: (start: number, end: number) => void
+  /** Scroll vertically so that 1-based logical `line` appears at the top of the viewport. */
+  readonly scrollToLine: (line: number) => void
 }
 
 export interface CodeEditorProps {
@@ -82,6 +84,8 @@ export interface CodeEditorProps {
   onKeyDown?: (event: KeyInputEvent) => boolean | void
   /** Invoked whenever cursor position or selection changes. */
   onCursorChange?: (cursor: CodeCursorPosition) => void
+  /** Invoked when vertical scrolling changes the 1-based top visible logical line. */
+  onScroll?: (topLine: number) => void
   /** Receives a handle that moves the selection, for example to the next search match. */
   ref?: (handle: CodeEditorHandle) => void
   /** Ranges to mark, such as search matches, in ascending order and without overlap. */
@@ -307,28 +311,7 @@ export function toggleLineComment(
   return { value: nextValue, anchor: nextAnchor, focus: nextFocus }
 }
 
-function buildLineStarts(text: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) starts.push(i + 1)
-  }
-  return starts
-}
-
-/** Return the 0-based logical line index containing `offset`. */
-function logicalLineIndex(lineStarts: readonly number[], offset: number): number {
-  let lo = 0
-  let hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid] <= offset) lo = mid
-    else hi = mid - 1
-  }
-  return lo
-}
-
 const LARGE_TOKENIZE_THRESHOLD = 48 * 1024
-const TOKEN_WINDOW_OVERSCAN_LINES = 40
 const MAX_A11Y_VALUE_CHARS = 32 * 1024
 
 function buildTokenSpans(text: string, language: CodeLanguage, baseOffset = 0): readonly TokenSpan[] {
@@ -382,10 +365,9 @@ export function CodeEditor(props: CodeEditorProps): Child {
   const defaultHeight = () => props.height ?? (props.grow !== undefined ? undefined : rows() * lineHeight() + PAD_Y * 2)
   const accessibleLabel = () => props.ariaLabel ?? props.placeholder ?? "Code editor"
 
-  // Cached per-text line-start index & viewport-windowed syntax tokens
+  // Cached viewport-windowed syntax tokens (logical line lookup delegates directly to EditorTextLayout in O(log P))
   let cachedText: string | undefined
   let cachedLang: CodeLanguage | undefined
-  let cachedLineStarts: number[] = [0]
   let cachedSpans: readonly TokenSpan[] = []
   let cachedSpansFull = false
   let cachedWinStart = -1
@@ -393,25 +375,44 @@ export function CodeEditor(props: CodeEditorProps): Child {
   let cachedGutterDigits = 0
   let cachedGutterFont = ""
   let cachedGutterWidth = 0
+  let cachedLogicalLines = 1
 
-  function syncLineStarts(displayText: string): readonly number[] {
+  function invalidateTokensIfTextChanged(displayText: string): void {
     if (cachedText !== displayText) {
       cachedText = displayText
-      cachedLineStarts = buildLineStarts(displayText)
       cachedSpans = []
       cachedSpansFull = false
       cachedWinStart = -1
       cachedWinEnd = -1
     }
-    return cachedLineStarts
+  }
+
+  function extractVisualText(layout: EditorTextLayout, fromVisual: number, toVisual: number): { text: string; startOffset: number; endOffset: number } {
+    if (fromVisual > toVisual || layout.lineCount === 0) return { text: "", startOffset: 0, endOffset: 0 }
+    const first = layout.lineAt(fromVisual)
+    let startOffset = first.start
+    let prevEnd = first.end
+    const parts: string[] = [first.source]
+    for (let i = fromVisual + 1; i <= toVisual; i++) {
+      const row = layout.lineAt(i)
+      if (row.start > prevEnd) {
+        parts.push("\n".repeat(row.start - prevEnd))
+      }
+      parts.push(row.source)
+      prevEnd = row.end
+    }
+    return { text: parts.join(""), startOffset, endOffset: prevEnd }
   }
 
   function resolveTokenSpans(
     displayText: string,
+    layout: EditorTextLayout,
+    firstVisualLine: number,
+    lastVisualLine: number,
     visibleStartOffset: number,
     visibleEndOffset: number,
   ): readonly TokenSpan[] {
-    const lineStarts = syncLineStarts(displayText)
+    invalidateTokensIfTextChanged(displayText)
     const lang = language()
     if (cachedLang !== lang) {
       cachedLang = lang
@@ -431,26 +432,24 @@ export function CodeEditor(props: CodeEditorProps): Child {
       return cachedSpans
     }
 
-    // Large files (e.g. 5 MB): tokenize only the visible viewport window + overscan lines (< 0.5ms).
+    // Large files (e.g. 5 MB): tokenize only the visible viewport window + overscan lines (< 0.08ms),
+    // reconstructing from layout visual lines so JSC never flattens the large document rope.
     if (cachedWinStart >= 0 && visibleStartOffset >= cachedWinStart && visibleEndOffset <= cachedWinEnd) {
       return cachedSpans
     }
-    const firstLogical = logicalLineIndex(lineStarts, visibleStartOffset)
-    const lastLogical = logicalLineIndex(lineStarts, visibleEndOffset)
-    const winStartLine = Math.max(0, firstLogical - TOKEN_WINDOW_OVERSCAN_LINES)
-    const winEndLine = Math.min(lineStarts.length - 1, lastLogical + TOKEN_WINDOW_OVERSCAN_LINES)
-    const winStart = lineStarts[winStartLine] ?? 0
-    const nextAfterWin = lineStarts[winEndLine + 1]
-    const winEnd = nextAfterWin !== undefined ? nextAfterWin : displayText.length
-    cachedWinStart = winStart
-    cachedWinEnd = winEnd
-    cachedSpans = buildTokenSpans(displayText.slice(winStart, winEnd), lang, winStart)
+    const winFirst = Math.max(0, firstVisualLine - 40)
+    const winLast = Math.min(layout.lineCount - 1, lastVisualLine + 40)
+    const extracted = extractVisualText(layout, winFirst, winLast)
+    cachedWinStart = extracted.startOffset
+    cachedWinEnd = extracted.endOffset
+    cachedSpans = buildTokenSpans(extracted.text, lang, extracted.startOffset)
     return cachedSpans
   }
 
-  function resolveGutterWidth(measure?: (font: string, text: string) => number): number {
+  function resolveGutterWidth(measure?: (font: string, text: string) => number, lineCountHint?: number): number {
     if (!showLineNumbers()) return 0
-    const lines = cachedLineStarts.length
+    const lines = lineCountHint ?? core.layout?.paragraphCount ?? cachedLogicalLines
+    cachedLogicalLines = lines
     const digits = Math.max(2, String(lines).length)
     const activeFont = font()
     if (measure && (digits !== cachedGutterDigits || activeFont !== cachedGutterFont)) {
@@ -469,12 +468,22 @@ export function CodeEditor(props: CodeEditorProps): Child {
   const emitCursor = (anchor: number, focus: number): void => {
     if (!props.onCursorChange) return
     const text = props.value
-    const lineStarts = syncLineStarts(text)
     const clamped = clamp(focus, 0, text.length)
-    const lineIdx = logicalLineIndex(lineStarts, clamped)
+    const layout = core.layout
+    if (layout && layout.paragraphCount > 0) {
+      const lineIdx = layout.paragraphAtOffset(clamped)
+      props.onCursorChange({
+        line: lineIdx + 1,
+        column: clamped - layout.paragraphStart(lineIdx) + 1,
+        offset: focus,
+        selectionLength: Math.abs(focus - anchor),
+      })
+      return
+    }
+    const pos = offsetToLineColumn(text, clamped)
     props.onCursorChange({
-      line: lineIdx + 1,
-      column: clamped - lineStarts[lineIdx] + 1,
+      line: pos.line,
+      column: pos.column,
       offset: focus,
       selectionLength: Math.abs(focus - anchor),
     })
@@ -535,7 +544,21 @@ export function CodeEditor(props: CodeEditorProps): Child {
   untracked(() => props.ref?.({
     focus: () => core.focusField(),
     select: (start, end) => core.setSelection(start, end),
+    scrollToLine: line => core.scrollToLine(line),
   }))
+
+  let lastReportedTopLine = -1
+  createEffect(() => {
+    // Subscribe to reactive vertical scroll offset.
+    void core.scrollY
+    const handler = props.onScroll
+    if (!handler) return
+    const topLine = core.topLogicalLine()
+    if (topLine !== lastReportedTopLine) {
+      lastReportedTopLine = topLine
+      handler(topLine)
+    }
+  })
 
   const vSbGeometry = (railH: number) => {
     const m = core.scrollMetrics()
@@ -626,12 +649,17 @@ export function CodeEditor(props: CodeEditorProps): Child {
       event.preventDefault()
       core.focusField("pointer")
       const y = event.position.y - PAD_Y + core.scrollY
-      const text = props.value
-      const lineIdx = logicalLineIndex(syncLineStarts(text), core.rowStart(Math.floor(y / lineHeight())))
-      const lineStart = cachedLineStarts[lineIdx] ?? 0
-      const nextLineStart = cachedLineStarts[lineIdx + 1]
-      const lineEnd = nextLineStart !== undefined ? nextLineStart - 1 : text.length
-      core.setSelection(lineStart, lineEnd)
+      const rowOffset = core.rowStart(Math.floor(y / lineHeight()))
+      const layout = core.layout
+      if (layout && layout.paragraphCount > 0) {
+        const lineIdx = layout.paragraphAtOffset(rowOffset)
+        core.setSelection(layout.paragraphStart(lineIdx), layout.paragraphEnd(lineIdx))
+      } else {
+        const text = props.value
+        const lineStart = text.lastIndexOf("\n", Math.max(0, rowOffset - 1)) + 1
+        const nl = text.indexOf("\n", rowOffset)
+        core.setSelection(lineStart, nl < 0 ? text.length : nl)
+      }
       return
     }
 
@@ -705,22 +733,27 @@ export function CodeEditor(props: CodeEditorProps): Child {
         draw={(canvas, { width, height }) => {
           const lh = lineHeight()
           const textFont = font()
-          syncLineStarts(props.value)
-          const gutterW = resolveGutterWidth((f, t) => canvas.text.measureText(f, t))
           const state = core.resolveLayout(canvas.text, width, height)
-          const lineStarts = syncLineStarts(state.displayText)
+          const gutterW = resolveGutterWidth((f, t) => canvas.text.measureText(f, t), state.layout.paragraphCount)
           const textOriginX = gutterW + PAD_X
           const isDark = canvas.theme.mode !== "light"
-          const activeLogicalLine = logicalLineIndex(lineStarts, state.caretOffset)
+          const activeLogicalLine = state.layout.paragraphAtOffset(state.caretOffset)
 
           const firstLine = Math.max(0, Math.floor((state.scrollY - PAD_Y) / lh))
           const lastLine = Math.min(
-            state.layout.lines.length - 1,
+            state.layout.lineCount - 1,
             Math.ceil((state.scrollY + height) / lh),
           )
-          const visibleStartOffset = firstLine <= lastLine ? state.layout.lines[firstLine].start : 0
-          const visibleEndOffset = firstLine <= lastLine ? state.layout.lines[lastLine].end : 0
-          const tokenSpans = resolveTokenSpans(state.displayText, visibleStartOffset, visibleEndOffset)
+          const visibleStartOffset = firstLine <= lastLine ? state.layout.lineAt(firstLine).start : 0
+          const visibleEndOffset = firstLine <= lastLine ? state.layout.lineAt(lastLine).end : 0
+          const tokenSpans = resolveTokenSpans(
+            state.displayText,
+            state.layout,
+            firstLine,
+            lastLine,
+            visibleStartOffset,
+            visibleEndOffset,
+          )
 
           // 1. Active logical line background highlight
           if (highlightActiveLine() && !isDisabled()) {
@@ -728,8 +761,8 @@ export function CodeEditor(props: CodeEditorProps): Child {
               ? withAlpha(canvas.theme.colors.accent, isDark ? 0.09 : 0.065)
               : withAlpha(canvas.theme.colors.text, isDark ? 0.035 : 0.03)
             for (let i = firstLine; i <= lastLine; i++) {
-              const row = state.layout.lines[i]
-              if (logicalLineIndex(lineStarts, row.start) === activeLogicalLine) {
+              const row = state.layout.lineAt(i)
+              if (state.layout.paragraphAtOffset(row.start) === activeLogicalLine) {
                 const y = PAD_Y + i * lh - state.scrollY
                 canvas.fillRect(gutterW, y, Math.max(0, width - gutterW), lh, activeBg)
               }
@@ -740,12 +773,17 @@ export function CodeEditor(props: CodeEditorProps): Child {
           const marks = props.highlights ?? []
           for (let i = findFirstSpan(marks, visibleStartOffset); i < marks.length && marks[i].start <= visibleEndOffset; i++) {
             const color = withAlpha(canvas.theme.colors.warning, i === props.activeHighlight ? 0.5 : 0.22)
-            for (const b of state.layout.selection(marks[i].start, marks[i].end)) {
+            for (const b of state.layout.selection(
+              Math.max(marks[i].start, visibleStartOffset), Math.min(marks[i].end, visibleEndOffset + 1),
+            )) {
               canvas.fillRect(textOriginX + b.x - state.scrollX, PAD_Y + b.y - state.scrollY, b.width, b.height, color, 2)
             }
           }
           if (core.focused && state.selStart < state.selEnd) {
-            const boxes = state.layout.selection(state.selStart, state.selEnd)
+            // Rows outside the view are never read: wrapping them would move the rows on screen.
+            const boxes = state.layout.selection(
+              Math.max(state.selStart, visibleStartOffset), Math.min(state.selEnd, visibleEndOffset + 1),
+            )
             const selColor = withAlpha(canvas.theme.colors.accent, isDark ? 0.28 : 0.22)
             for (let i = 0; i < boxes.length; i++) {
               const b = boxes[i]
@@ -769,11 +807,11 @@ export function CodeEditor(props: CodeEditorProps): Child {
           } else {
             const baseColor: ThemeColor = isDisabled() ? "disabledText" : "text"
             let spanIdx = firstLine <= lastLine
-              ? findFirstSpan(tokenSpans, state.layout.lines[firstLine].start)
+              ? findFirstSpan(tokenSpans, state.layout.lineAt(firstLine).start)
               : 0
 
             for (let i = firstLine; i <= lastLine; i++) {
-              const row = state.layout.lines[i]
+              const row = state.layout.lineAt(i)
               if (row.text.length === 0) continue
               const y = PAD_Y + i * lh - state.scrollY
               const rowStart = row.start
@@ -795,7 +833,7 @@ export function CodeEditor(props: CodeEditorProps): Child {
               while (cursor < rowEnd) {
                 const span = j < tokenSpans.length ? tokenSpans[j] : undefined
                 if (!span || span.start >= rowEnd) {
-                  const slice = state.displayText.slice(cursor, rowEnd)
+                  const slice = row.source.slice(cursor - rowStart, rowEnd - rowStart)
                   if (slice.length > 0) {
                     canvas.fillText(slice, penX, y, { font: textFont, lineHeight: lh, color: baseColor })
                   }
@@ -803,7 +841,7 @@ export function CodeEditor(props: CodeEditorProps): Child {
                 }
                 if (span.start > cursor) {
                   const gapEnd = Math.min(span.start, rowEnd)
-                  const slice = state.displayText.slice(cursor, gapEnd)
+                  const slice = row.source.slice(cursor - rowStart, gapEnd - rowStart)
                   if (slice.length > 0) {
                     canvas.fillText(slice, penX, y, { font: textFont, lineHeight: lh, color: baseColor })
                     penX += canvas.text.measureText(textFont, slice)
@@ -812,7 +850,7 @@ export function CodeEditor(props: CodeEditorProps): Child {
                   continue
                 }
                 const segEnd = Math.min(span.end, rowEnd)
-                const slice = state.displayText.slice(cursor, segEnd)
+                const slice = row.source.slice(cursor - rowStart, segEnd - rowStart)
                 if (slice.length > 0) {
                   canvas.fillText(slice, penX, y, {
                     font: textFont,
@@ -869,14 +907,14 @@ export function CodeEditor(props: CodeEditorProps): Child {
 
             let lastDrawnLogical = -1
             for (let i = firstLine; i <= lastLine; i++) {
-              const row = state.layout.lines[i]
-              const logical = logicalLineIndex(lineStarts, row.start)
+              const row = state.layout.lineAt(i)
+              const logical = state.layout.paragraphAtOffset(row.start)
               const y = PAD_Y + i * lh - state.scrollY
               const isActive = highlightActiveLine() && !isDisabled() && logical === activeLogicalLine
               if (isActive) {
                 canvas.fillRect(0, y, gutterW - 1, lh, activeGutterBg)
               }
-              if (logical !== lastDrawnLogical && row.start === lineStarts[logical]) {
+              if (logical !== lastDrawnLogical && row.start === state.layout.paragraphStart(logical)) {
                 lastDrawnLogical = logical
                 canvas.fillText(String(logical + 1), gutterW - GUTTER_PAD_RIGHT, y, {
                   font: textFont,

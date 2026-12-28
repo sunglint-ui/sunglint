@@ -254,7 +254,14 @@ export class PackedGlyphBuffer {
     if (glyphCount === 0) return
     const start = this.count
     this.ensure(start + glyphCount)
-    this.words.set(words, start * wordsPerGlyph)
+    const wLen = words.length
+    const dstOff = start * wordsPerGlyph
+    if (wLen <= 96) {
+      const dst = this.words
+      for (let k = 0; k < wLen; k++) dst[dstOff + k] = words[k]
+    } else {
+      this.words.set(words, dstOff)
+    }
     if (overrides) for (let i = 0; i < overrides.length; i += 3) {
       const end = start + overrides[i + 1]
       for (let g = start + overrides[i]; g < end; g++) this.words[g * wordsPerGlyph + 9] = overrides[i + 2]
@@ -355,6 +362,7 @@ export class PackedGlyphBuffer {
 
   /** Release all texture references currently owned by this buffer and reset. Returns true if any texture reached 0. */
   releaseAll(): boolean {
+    if (this.count === 0 && this.runCount === 0) return false
     let released = false
     for (let r = 0; r < this.runCount; r++) {
       const tex = this.runTextures[r]

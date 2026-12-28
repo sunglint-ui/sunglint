@@ -480,7 +480,7 @@ export class FineTree {
   markTextDirty(node: HostNode): void {
     this.dirtyPaint.add(node)
     this.layoutCache.invalidate(node)
-    this.markSharedNodeOrEnclosingIsland(node, true, true)
+    this.markSharedNodeOrEnclosingIsland(node, true, false)
     this.scheduleLayoutDirty(node)
   }
 

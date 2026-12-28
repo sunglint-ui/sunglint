@@ -12,6 +12,7 @@ import type { DirectParagraphSelectionCoordinator } from "../render/direct-selec
 import { resolveBackdropEffectBinding, resolvePaintEffectBinding, type EffectSpec } from "../render/effects"
 import type { PaintUniforms } from "../render/paint-uniforms"
 import type { ShaderPaint } from "../render/shader-paint"
+import { placedBoxes } from "../text/inline-box"
 import type { EditorTextServices } from "../text/layout"
 import { cellBox, hasTextInk, inkX, paragraphLineOffset } from "../text/paragraph-geometry"
 import type { ImageTextures, LineTextures } from "../render/resources"
@@ -25,6 +26,7 @@ import { colorTransitionOf, type ViewTransitionProp } from "./transition"
 import { clampScroll } from "./scroll"
 import { packColorU32, readColorChannels, type Color } from "../render/color"
 import { readPaintColor, readReducedMotion, themeSource, type ThemeSource } from "./theme-fields"
+import { readScoped } from "./context"
 import { Observation, untracked, type ReadonlySignal } from "./reactive"
 import { resourcePolicyOf } from "./resource-policy"
 import { constantPaintColor, type PaintColor, type Theme } from "../render/theme"
@@ -71,8 +73,6 @@ const isSimpleNumberOrUnset = (v: unknown): boolean => v === undefined || (typeo
 const isReactiveColorSignal = (v: unknown): v is ReadonlySignal<PaintColor> =>
   typeof v === "object" && v !== null && "get" in v && typeof (v as { get?: unknown }).get === "function"
 const isDirectColorSource = (v: unknown): boolean => typeof v === "string" || isReactiveColorSignal(v)
-const isReactiveOrThemedColor = (v: unknown): boolean =>
-  isReactiveColorSignal(v) || (typeof v === "string" && constantPaintColor(v as PaintColor) === undefined)
 const isDirectShaderPaint = (v: unknown): v is ShaderPaint =>
   typeof v === "object" && v !== null && "shader" in v && "uniforms" in v && typeof (v as ShaderPaint).shader?.id === "number"
 const isPointerEventsSource = (v: unknown): boolean =>
@@ -734,6 +734,12 @@ export function tryDirectWriteHotFill(node: HostNode, state: SharedCutoverState 
   return true
 }
 
+function classifyScrollCullNode(n: HostNode, state: SharedCutoverState): 0 | 1 | 2 {
+  const p = n.spec.props as Record<string, unknown>
+  if (p.sticky !== undefined || p.transform !== undefined || n.transition !== undefined) return 2
+  return (typeof p.opacity === "number" && p.opacity < 1) || Boolean(n.sharedHandle && state.directCompositions.has(n.sharedHandle)) ? 1 : 0
+}
+
 function isNodeVisibleInDirectScrollAncestors(node: HostNode, backend: SharedSceneBackend, state: SharedCutoverState): boolean {
   let nbx: number, nby: number, nbw: number, nbh: number
   const nh = node.sharedHandle
@@ -747,19 +753,14 @@ function isNodeVisibleInDirectScrollAncestors(node: HostNode, backend: SharedSce
   if (nbw <= 0 || nbh <= 0) return false
   const scope = state.existingScopeFor(node.overlay)
   if (!scope || scope.scrollNodes.size === 0) return true
-  const checkNode = (n: HostNode): 0 | 1 | 2 => {
-    const p = n.spec.props as Record<string, unknown>
-    if (p.sticky !== undefined || p.transform !== undefined || n.transition !== undefined) return 2
-    return (typeof p.opacity === "number" && p.opacity < 1) || Boolean(n.sharedHandle && state.directCompositions.has(n.sharedHandle)) ? 1 : 0
-  }
   let cur: HostNode | undefined = node, accScrollX = 0, accScrollY = 0, insideComposition = false
   while (cur) {
-    const s = checkNode(cur)
+    const s = classifyScrollCullNode(cur, state)
     if (s === 2) return true
     if (s === 1) insideComposition = true
     const parent: HostNode | undefined = cur.layoutParent
     if (parent && parent.spec.kind === "scroll") {
-      const ps = checkNode(parent)
+      const ps = classifyScrollCullNode(parent, state)
       if (ps === 2) return true
       if (ps === 1) insideComposition = true
       const sh = parent.sharedHandle
@@ -784,13 +785,22 @@ function isNodeVisibleInDirectScrollAncestors(node: HostNode, backend: SharedSce
 }
 
 function resolveDirectTextColorTarget(node: HostNode, state: SharedCutoverState): ColorSource {
-  const props = node.spec.props as { color?: ColorSource; style?: { color?: ColorSource } }
+  const props = node.spec.props as {
+    color?: ColorSource; style?: { color?: ColorSource }
+    groupHover?: unknown; groupFocusWithin?: unknown; groupActive?: unknown; groupDisabled?: unknown
+  }
   const fallback = (props.color ?? props.style?.color ?? "text") as ColorSource
-  const appearance = state.directInteraction?.resolveNodeAppearance(node)
+  if (!state.directInteraction || (!props.style && !props.groupHover && !props.groupFocusWithin && !props.groupActive && !props.groupDisabled)) {
+    return fallback
+  }
+  const appearance = state.directInteraction.resolveNodeAppearance(node)
   return (appearance ? pickAppearanceField(appearance.activeStyle, appearance, "color") ?? fallback : fallback) as ColorSource
 }
 
-function clearGlyphsIfPresent(h: number, prev: DirectTextGlyphState | undefined, state: SharedCutoverState, cmd: CommandRingWriter): void {
+function clearGlyphsIfPresent(
+  h: number, node: HostNode, prev: DirectTextGlyphState | undefined, state: SharedCutoverState, cmd: CommandRingWriter,
+): void {
+  state.paintSubscriptions.release(h, node)
   if (!prev) return
   state.releaseDirectTextGlyph(h)
   cmd.clearNodeGlyphs(h)
@@ -802,28 +812,31 @@ function syncDirectTextNode(
 ): void {
   const h = node.sharedHandle
   if (node.spec.kind !== "text" || !h) return
-  if (state.directExternalDraws.has(h)) { state.releaseDirectExternalDraw(h); cmd.clearNodeExternalDraw(h) }
+  if (state.directExternalDraws.size > 0 && state.directExternalDraws.has(h)) {
+    state.releaseDirectExternalDraw(h); cmd.clearNodeExternalDraw(h)
+  }
   node.directPlacement = true
   const g = backend.chunkViews(soaHandleChunk(h)).geoF32, gb = soaHandleSlot(h) * SOA_GEO_STRIDE
   const width = g[gb + HG_BOUNDS_W], height = g[gb + HG_BOUNDS_H], prev = state.directTextGlyphs.get(h)
-  if (!(width > 0 && height > 0 && isNodeVisibleInDirectScrollAncestors(node, backend, state))) {
-    clearGlyphsIfPresent(h, prev, state, cmd); return
+  const scrollScope = node.overlay ? state.existingScopeFor(node.overlay) : state.main
+  if (!(width > 0 && height > 0 && (scrollScope === undefined || scrollScope.scrollNodes.size === 0 || isNodeVisibleInDirectScrollAncestors(node, backend, state)))) {
+    clearGlyphsIfPresent(h, node, prev, state, cmd); return
   }
   const resolvedTheme: ThemeSource = themeSource(node.themeScope, rootTheme)
   const color = state.paintSubscriptions.textColor(h, node, resolvedTheme, resolveDirectTextColorTarget(node, state))
   const cache = node.textCache, wrapped = cache?.wrapped
-  if (!(cache && wrapped && (wrapped.lineCount ?? wrapped.lines.length) > 0)) { clearGlyphsIfPresent(h, prev, state, cmd); return }
+  if (!(cache && wrapped && (wrapped.lineCount ?? wrapped.lines.length) > 0)) { clearGlyphsIfPresent(h, node, prev, state, cmd); return }
   const font = cache.font, rev = cache.revision
   const sameStyle = prev && prev.font === font && prev.color === color && prev.scale === scale && prev.revision === rev
   if (sameStyle && prev.height === height && prev.wrapped === wrapped && prev.text === node.spec.props.text) return
 
-  state.directPackedGlyphs.releaseAll()
+  if (state.directPackedGlyphs.releaseAll()) state.directTexturesReleased = true
   const nextPrefixLines = rasterizer.emitText(
     state.directPackedGlyphs, wrapped, font, color, height, cache.lineHeight ?? 0, scale, rev, sameStyle ? prev.prefixLines : undefined,
   )
   const entry = state.commitGlyphs(h, prev, cmd)
   if (!entry) return
-  entry.font = font; entry.color = color; entry.scale = scale; entry.revision = rev
+  entry.font = font; entry.color = color; entry.theme = undefined; entry.scale = scale; entry.revision = rev
   entry.width = width; entry.height = height; entry.text = node.spec.props.text
   entry.wrapped = wrapped; entry.prefixLines = nextPrefixLines; entry.runs = undefined
 }
@@ -838,28 +851,41 @@ function syncDirectParagraphNode(
   const g = backend.chunkViews(soaHandleChunk(h)).geoF32, gb = soaHandleSlot(h) * SOA_GEO_STRIDE
   const width = g[gb + HG_BOUNDS_W], height = g[gb + HG_BOUNDS_H]
   const prev = state.directTextGlyphs.get(h)
-  if (!(width > 0 && height > 0 && isNodeVisibleInDirectScrollAncestors(node, backend, state))) {
-    clearGlyphsIfPresent(h, prev, state, cmd); return
+  const scrollScope = node.overlay ? state.existingScopeFor(node.overlay) : state.main
+  if (!(width > 0 && height > 0 && (scrollScope === undefined || scrollScope.scrollNodes.size === 0 || isNodeVisibleInDirectScrollAncestors(node, backend, state)))) {
+    clearGlyphsIfPresent(h, node, prev, state, cmd); return
   }
   const wrapped = node.paragraphCache?.wrapped, lines = wrapped?.lines
   if (!(lines && lines.length > 0)) {
-    clearGlyphsIfPresent(h, prev, state, cmd); return
+    clearGlyphsIfPresent(h, node, prev, state, cmd); return
   }
   const props = node.spec.props, resolvedTheme: ThemeSource = themeSource(node.themeScope, rootTheme)
   const pColorTarget = resolveDirectTextColorTarget(node, state)
-  const hasReactiveRunColor = props.runs?.some(run => isReactiveOrThemedColor(run.color) || Boolean(run.href))
-  const paraObs = hasReactiveRunColor ? state.paintSubscriptions.local(h, node, true) : undefined
+  const runs = props.runs
+  let hasSignalRunColor = false, hasThemedRunColor = false
+  if (runs) {
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i]
+      if (isReactiveColorSignal(r.color)) { hasSignalRunColor = true; break }
+      if (!hasThemedRunColor && (Boolean(r.href) || (typeof r.color === "string" && constantPaintColor(r.color as PaintColor) === undefined))) {
+        hasThemedRunColor = true
+      }
+    }
+  }
+  const paraObs = hasSignalRunColor || hasThemedRunColor ? state.paintSubscriptions.local(h, node, true) : undefined
   const prevParaObs = paraObs?.begin()
   try {
+    const themeVal = hasThemedRunColor ? readScoped(resolvedTheme) : undefined
     const baseColor = paraObs ? resolveDirectColorValue(resolvedTheme, pColorTarget)
       : state.paintSubscriptions.textColor(h, node, resolvedTheme, pColorTarget)
     const insetLeft = node.paragraphInset?.left ?? 0
-    if (!hasReactiveRunColor && prev && prev.color === baseColor && prev.scale === scale && prev.revision === textRevision &&
-        prev.height === height && prev.width === width && prev.wrapped === wrapped && prev.runs === props.runs &&
+    if (!hasSignalRunColor && prev && prev.color === baseColor && prev.theme === themeVal && prev.scale === scale && prev.revision === textRevision &&
+        prev.height === height && prev.width === width && prev.wrapped === wrapped && prev.runs === runs &&
         prev.align === props.align && prev.underline === props.underline && prev.strikethrough === props.strikethrough && prev.insetLeft === insetLeft) return
 
-    const packed = state.directPackedGlyphs, fragments = state.scratchFragments, { align, runs } = props
-    packed.releaseAll()
+    const packed = state.directPackedGlyphs, fragments = state.scratchFragments, pool = state.scratchFragmentPool
+    const { align } = props
+    if (packed.releaseAll()) state.directTexturesReleased = true
     let decorations: (Bounds & { color: ReturnType<typeof readPaintColor> })[] | undefined
     for (let li = 0; li < lines.length; li++) {
       const line = lines[li]
@@ -867,6 +893,7 @@ function syncDirectParagraphNode(
       const offset = paragraphLineOffset(line, width, align, insetLeft)
       fragments.length = 0
       if (decorations) decorations.length = 0
+      let fragCount = 0
       for (let fi = 0; fi < line.fragments.length; fi++) {
         const fragment = line.fragments[fi]
         if (!hasTextInk(fragment.text)) continue
@@ -874,7 +901,14 @@ function syncDirectParagraphNode(
         const underline = run?.underline ?? props.underline ?? link, strikethrough = run?.strikethrough ?? props.strikethrough
         const resolvedColor = run?.color !== undefined ? resolveDirectColorValue(resolvedTheme, run.color as ColorSource)
           : link ? readPaintColor(resolvedTheme, "accent") : baseColor
-        fragments.push({ fragment, text: fragment.text, font: fragment.font, x: inkX(fragment), direction: fragment.direction, underline: 0, color: resolvedColor })
+        let slot = pool[fragCount]
+        if (!slot) {
+          slot = pool[fragCount] = { fragment, text: fragment.text, font: fragment.font, x: inkX(fragment), direction: fragment.direction, underline: 0, color: resolvedColor }
+        } else {
+          slot.fragment = fragment; slot.text = fragment.text; slot.font = fragment.font
+          slot.x = inkX(fragment); slot.direction = fragment.direction; slot.color = resolvedColor
+        }
+        fragments[fragCount++] = slot
         if (underline || strikethrough) {
           const cell = cellBox(line, fragment, offset, width, height, insetLeft)
           if (!cell) continue
@@ -886,7 +920,7 @@ function syncDirectParagraphNode(
           if (strikethrough) add(Math.round(line.baseline - Math.min(line.baseline * 0.34, line.height * 0.28)))
         }
       }
-      if (fragments.length === 0) continue
+      if (fragCount === 0) continue
       rasterizer.emitParagraph(packed, line, fragments, offset, scale, textRevision)
       if (decorations && decorations.length > 0) {
         for (let di = 0; di < decorations.length; di++) {
@@ -897,8 +931,8 @@ function syncDirectParagraphNode(
     }
     const entry = state.commitGlyphs(h, prev, cmd)
     if (!entry) return
-    entry.color = baseColor; entry.scale = scale; entry.revision = textRevision
-    entry.height = height; entry.width = width; entry.wrapped = wrapped; entry.runs = props.runs
+    entry.color = baseColor; entry.theme = themeVal; entry.scale = scale; entry.revision = textRevision
+    entry.height = height; entry.width = width; entry.wrapped = wrapped; entry.runs = runs
     entry.align = props.align; entry.underline = props.underline; entry.strikethrough = props.strikethrough
     entry.insetLeft = insetLeft; entry.prefixLines = undefined; entry.text = entry.font = ""
   } finally { paraObs?.end(prevParaObs) }
@@ -1027,7 +1061,8 @@ export function syncDirectParagraphExternal(
   const entry = directSelection?.syncParagraphNode(node)
   state.directInteraction?.syncNode(node)
   const drawBackground = node.spec.props.drawBackground
-  if (!drawBackground && !entry?.links && !entry?.selection) { clearExternalIfPresent(h, state, cmd); return 0 }
+  const boxes = placedBoxes(node.paragraphCache)
+  if (!drawBackground && boxes.length === 0 && !entry?.links && !entry?.selection) { clearExternalIfPresent(h, state, cmd); return 0 }
   if (!text || !rasterizer) return 0
   const g = backend.chunkViews(soaHandleChunk(h)).geoF32, gBase = soaHandleSlot(h) * SOA_GEO_STRIDE
   const width = g[gBase + HG_BOUNDS_W], height = g[gBase + HG_BOUNDS_H]
@@ -1036,6 +1071,9 @@ export function syncDirectParagraphExternal(
   const resolvedTheme: ThemeSource = themeSource(node.themeScope, rootTheme)
   const wrapped = node.paragraphCache?.wrapped, insetLeft = node.paragraphInset?.left ?? 0
   const ext = getOrCreateExternalState(node, h, state)
+  const { align, runs } = node.spec.props
+  const textColor = boxes.length > 0 ? resolveDirectTextColorTarget(node, state) : undefined
+  if (boxes.length > 0 && (ext.lastRuns !== runs || ext.lastTextColor !== textColor || ext.lastAlign !== align)) force = true
   if (!force && !ext.dirty && ext.activeAnimations === 0 && ext.lastWidth === width && ext.lastHeight === height &&
       ext.lastScale === scale && ext.lastThemeSource === resolvedTheme && ext.lastDrawFn === drawBackground &&
       ext.lastWrapped === wrapped && ext.lastInsetLeft === insetLeft && (!ext.usesText || ext.lastTextRevision === textRevision)) return 0
@@ -1049,9 +1087,13 @@ export function syncDirectParagraphExternal(
       if (linkBoxes) for (let i = 0; i < linkBoxes.length; i++) { const b = linkBoxes[i]; canvas.fillRect(b.x, b.y, b.width, b.height, "highlight") }
       const selBoxes = entry?.selection?.highlights()
       if (selBoxes) for (let i = 0; i < selBoxes.length; i++) { const b = selBoxes[i]; canvas.fillRect(b.x, b.y, b.width, b.height, "selection") }
+      for (const { run, line, x } of boxes) {
+        const color = runs[run].color ?? (runs[run].href ? "accent" : textColor!)
+        runs[run].box!.draw(canvas, paragraphLineOffset(line, width, align, insetLeft) + x, line.y + line.baseline, resolveDirectColorValue(resolvedTheme, color))
+      }
     },
     () => { if (drawBackground && node.accessibilityObservation && typeof a11yProp === "function") node.accessibilityObservation.invalidate() },
-    e => { e.lastDrawFn = drawBackground; e.lastWrapped = wrapped; e.lastInsetLeft = insetLeft },
+    e => { e.lastDrawFn = drawBackground; e.lastWrapped = wrapped; e.lastInsetLeft = insetLeft; e.lastRuns = runs; e.lastTextColor = textColor; e.lastAlign = align },
   )
   return ok && drawBackground ? 1 : 0
 }
@@ -1188,13 +1230,14 @@ function syncScrollSubtreeGlyphsCulled(
   scale: number, textRevision: number, state: SharedCutoverState, cmd: CommandRingWriter,
   cx0: number, cy0: number, cx1: number, cy1: number,
   px0: number, py0: number, px1: number, py1: number, hasPrev: boolean,
+  directSelection?: DirectParagraphSelectionCoordinator,
 ): void {
   const k = node.spec.kind
   if (k === "text" || k === "paragraph") {
-    syncDirectGlyphHost(node, backend, rootTheme, rasterizer, scale, textRevision, state, cmd)
+    syncDirectGlyphHost(node, backend, rootTheme, rasterizer, scale, textRevision, state, cmd, directSelection)
     return
   }
-  const kids = layoutChildren(node)
+  const kids = node.paintChildren ?? layoutChildren(node)
   if (kids.length === 0) return
   // Check container AABB against currVis U prevVis (only when pruning is sound).
   if (hasPrev && k !== "scroll" && !nodeBlocksScrollGlyphCull(node, state)) {
@@ -1211,23 +1254,31 @@ function syncScrollSubtreeGlyphsCulled(
     // Nested scroll or transformed/sticky/composition subtree: disable outer-scroll pruning conservatively.
     for (let i = 0; i < kids.length; i++) {
       syncScrollSubtreeGlyphsCulled(kids[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd,
-        cx0, cy0, cx1, cy1, px0, py0, px1, py1, false)
+        cx0, cy0, cx1, cy1, px0, py0, px1, py1, false, directSelection)
     }
     return
   }
   for (let i = 0; i < kids.length; i++) {
     syncScrollSubtreeGlyphsCulled(kids[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd,
-      cx0, cy0, cx1, cy1, px0, py0, px1, py1, hasPrev)
+      cx0, cy0, cx1, cy1, px0, py0, px1, py1, hasPrev, directSelection)
   }
 }
 
+/**
+ * Paints the text that a scroll moved into or out of view. It takes no paint claim: a claim from earlier in the frame
+ * may come from before the scroll moved, when the text was still outside the view.
+ */
 export function syncScrollSubtreeGlyphs(
   node: HostNode, backend: SharedSceneBackend, rootTheme: ReadonlySignal<Theme>, rasterizer: LineTextures,
   scale: number, textRevision: number, state: SharedCutoverState, cmd: CommandRingWriter,
+  directSelection?: DirectParagraphSelectionCoordinator,
 ): void {
   const k = node.spec.kind
-  if (k === "text" || k === "paragraph") { syncDirectGlyphHost(node, backend, rootTheme, rasterizer, scale, textRevision, state, cmd); return }
-  const kids = layoutChildren(node)
+  if (k === "text" || k === "paragraph") {
+    syncDirectGlyphHost(node, backend, rootTheme, rasterizer, scale, textRevision, state, cmd, directSelection)
+    return
+  }
+  const kids = node.paintChildren ?? layoutChildren(node)
   if (kids.length === 0) return
   const sh = k === "scroll" ? node.sharedHandle : 0
   if (sh && !nodeBlocksScrollGlyphCull(node, state)) {
@@ -1242,11 +1293,11 @@ export function syncScrollSubtreeGlyphs(
       const px1 = hasPrev ? prev[2] : cx1, py1 = hasPrev ? prev[3] : cy1
       for (let i = 0; i < kids.length; i++) {
         syncScrollSubtreeGlyphsCulled(kids[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd,
-          cx0, cy0, cx1, cy1, px0, py0, px1, py1, hasPrev)
+          cx0, cy0, cx1, cy1, px0, py0, px1, py1, hasPrev, directSelection)
       }
       state.setDirectScrollGlyphVis(sh, cx0, cy0, cx1, cy1)
       return
     }
   }
-  for (let i = 0; i < kids.length; i++) syncScrollSubtreeGlyphs(kids[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd)
+  for (let i = 0; i < kids.length; i++) syncScrollSubtreeGlyphs(kids[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd, directSelection)
 }

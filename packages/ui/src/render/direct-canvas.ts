@@ -156,6 +156,9 @@ export interface DirectExternalDrawState {
   lastDrawFn?: unknown
   lastWrapped?: unknown
   lastInsetLeft?: number
+  lastRuns?: unknown
+  lastTextColor?: unknown
+  lastAlign?: unknown
   usesText: boolean
   hasContent: boolean
   activeAnimations: number

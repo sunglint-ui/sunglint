@@ -358,7 +358,9 @@ export class WasmSceneCore implements SharedSceneBackend {
   }
 
   chunkViews(chunkId: number): SceneChunkViews {
-    this.assertLive()
+    if (this.isDisposed) throw new Error("WasmSceneCore is disposed.")
+    const cached = this.cachedChunks[chunkId]
+    if (cached !== undefined && cached.buffer.byteLength !== 0) return cached
     const buf = this.syncBuffer()
     let views = this.cachedChunks[chunkId]
     if (!views || views.buffer !== buf) {

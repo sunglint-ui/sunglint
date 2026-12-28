@@ -1,6 +1,6 @@
 import type { DroppedFile } from "@sunglint/ui"
 import type { MarkdownDocument, MarkdownHeading } from "@sunglint/components"
-import { parseMarkdownFast } from "./fast-markdown"
+import { parseMarkdownFast, parseMarkdownIncremental } from "./fast-markdown"
 import type { ParsedPayload, WorkerRequest, WorkerResponse } from "./markdown-parser.worker"
 import {
   countLines,
@@ -72,9 +72,17 @@ export function countMarkdownLines(text: string): number {
   return countLines(text)
 }
 
+let lastSyncSource: string | undefined
+let lastSyncDoc: MarkdownDocument | undefined
+
 export function parseMarkdownSync(source: string): ParsedPayload {
   const started = performance.now()
-  const document: MarkdownDocument = parseMarkdownFast(source)
+  const document: MarkdownDocument =
+    lastSyncDoc && lastSyncSource !== undefined && Math.abs(source.length - lastSyncSource.length) <= 4096
+      ? parseMarkdownIncremental(lastSyncDoc, lastSyncSource, source)
+      : parseMarkdownFast(source)
+  lastSyncSource = source
+  lastSyncDoc = document
   const parseMs = performance.now() - started
   const headings: readonly MarkdownHeading[] = extractHeadingsFromBlocks(document.children)
   return {

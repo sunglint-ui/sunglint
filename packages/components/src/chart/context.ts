@@ -4,6 +4,8 @@ import type { ChartScale, ChartScaleOptions } from "./scale"
 
 export type ChartSeriesKind = ChartSeries["kind"] | "bar" | "scatter" | "candlestick"
 
+export type ChartYAxisSide = "left" | "right"
+
 export interface ChartHoverState {
   /** Synchronized hovered data-space X coordinate across all subplots. */
   readonly dataX: number
@@ -34,12 +36,16 @@ export interface ChartPointSample {
   readonly label: string
   readonly color: PaintColor
   readonly value: number
-  /** Optional custom display string (e.g. OHLC summary for candlesticks). */
+  /** Optional lower/upper range `[yMin, yMax]` for band/interval series. */
+  readonly range?: readonly [number, number]
+  /** Optional custom display string (e.g. OHLC summary for candlesticks or band range). */
   readonly formatted?: string
   /** Optional data-space X coordinate for crosshair snap highlight. */
   readonly snapX?: number
   /** Optional data-space Y coordinate for crosshair snap highlight. */
   readonly snapY?: number
+  /** Which Y-axis scale (`"left"` or `"right"`) this sample belongs to. Defaults to `"left"`. */
+  readonly yAxis?: ChartYAxisSide
 }
 
 export interface ChartPlotClickEvent {
@@ -98,15 +104,26 @@ export interface ChartSubplotContextValue {
   readonly yDomain: () => ChartDomain
   readonly setYDomain: (next: ChartDomain) => void
   readonly setAutoYDomain: (next: ChartDomain) => void
-  readonly registerDomainContribution: (key: string, domain: ChartDomain | undefined) => () => void
+  readonly rightYDomain: () => ChartDomain
+  readonly setRightYDomain: (next: ChartDomain) => void
+  readonly hasRightYAxis: () => boolean
+  readonly yDomainForAxis: (axis?: ChartYAxisSide) => ChartDomain
+  readonly registerDomainContribution: (
+    key: string,
+    domain: ChartDomain | undefined,
+    axis?: ChartYAxisSide,
+  ) => () => void
   readonly registerSampler: (key: string, sampler: ChartSeriesSampler) => () => void
   readonly registerPlotClick: (key: string, listener: (event: ChartPlotClickEvent) => void) => () => void
   readonly yScaleOptions: () => ChartScaleOptions
+  readonly rightYScaleOptions: () => ChartScaleOptions
+  readonly yScaleOptionsForAxis: (axis?: ChartYAxisSide) => ChartScaleOptions
   readonly plotSize: () => Readonly<Size>
   readonly xScale: () => ChartScale
   readonly yScale: () => ChartScale
   readonly xScaleForWidth: (width: number) => ChartScale
-  readonly yScaleForHeight: (height: number) => ChartScale
+  readonly yScaleForHeight: (height: number, axis?: ChartYAxisSide) => ChartScale
+  readonly rightYScaleForHeight: (height: number) => ChartScale
   readonly setSeriesSnapshot: (x: ChartColumn | undefined, series: readonly ChartSeries[]) => void
 }
 

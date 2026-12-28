@@ -311,11 +311,16 @@ export class CommandRingWriter {
       this.buf[i++] = runCounts[r] >>> 0
     }
     if (glyphWordLen > 0) {
-      let span = this.glyphSpan
-      if (!span || span.buffer !== glyphWords.buffer || span.byteOffset !== glyphWords.byteOffset || span.length !== glyphWordLen) {
-        span = this.glyphSpan = glyphWords.subarray(0, glyphWordLen)
+      if (glyphWordLen <= 96) {
+        const dst = this.buf
+        for (let k = 0; k < glyphWordLen; k++) dst[i + k] = glyphWords[k]
+      } else {
+        let span = this.glyphSpan
+        if (!span || span.buffer !== glyphWords.buffer || span.byteOffset !== glyphWords.byteOffset || span.length !== glyphWordLen) {
+          span = this.glyphSpan = glyphWords.subarray(0, glyphWordLen)
+        }
+        this.buf.set(span, i)
       }
-      this.buf.set(span, i)
       i += glyphWordLen
     }
     this.cursor = i

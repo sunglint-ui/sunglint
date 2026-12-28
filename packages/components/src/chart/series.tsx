@@ -6,7 +6,7 @@ import {
 } from "@sunglint/ui"
 import {
   useChartRoot, useChartSubplot,
-  type ChartPointSample, type ChartSeriesMeta,
+  type ChartPointSample, type ChartSeriesMeta, type ChartYAxisSide,
 } from "./context"
 import {
   lowerBound, visibleSlice,
@@ -81,6 +81,8 @@ export interface ChartBarSeriesProps {
   readonly series: readonly ChartBarSeriesItem[]
   /** Layout mode for multiple bar series (default `"grouped"`). */
   readonly mode?: "grouped" | "stacked"
+  /** Bar orientation (`"vertical"` along Y-values or `"horizontal"` along X-values). Defaults to `"vertical"`. */
+  readonly orientation?: "vertical" | "horizontal"
   /** Baseline value for bars (default `0`). */
   readonly baseline?: number
   /** Corner radius of bar caps in CSS px (default `3`). */
@@ -91,6 +93,12 @@ export interface ChartBarSeriesProps {
   readonly barGap?: number
   /** Explicit pixel width cap per bar (optional). */
   readonly maxBarWidth?: number
+  /** Render compact numeric value labels on bar tips (default `false`). */
+  readonly showLabels?: boolean
+  /** Optional custom formatter for bar data labels. */
+  readonly formatLabel?: (value: number) => string
+  /** Target Y-axis (`"left"` or `"right"`). Defaults to `"left"`. */
+  readonly yAxis?: ChartYAxisSide
   /** Invoked when a bar is clicked (without interfering with pan/zoom gestures). */
   readonly onBarClick?: (hit: ChartBarHit) => void
 }
@@ -137,58 +145,65 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
   createEffect(() => {
     const x = resolvedX()
     const visible = visibleSeries()
+    const horizontal = props.orientation === "horizontal"
     const baseline = props.baseline ?? 0
     const stacked = props.mode === "stacked"
     let domain: ChartDomain | undefined
     if (x.length > 0 && visible.length > 0) {
-      const [xMin, xMax] = root.xDomain()
-      const slice = visibleSlice(x, xMin, xMax)
-      let lo = baseline
-      let hi = baseline
-      if (stacked) {
-        for (let i = slice.start; i < slice.end; i++) {
-          let pos = baseline
-          let neg = baseline
-          for (let s = 0; s < visible.length; s++) {
-            const v = visible[s]!.y[i]
-            if (v === undefined || !Number.isFinite(v)) continue
-            if (v >= 0) pos += v
-            else neg += v
-          }
-          if (pos > hi) hi = pos
-          if (neg < lo) lo = neg
-        }
+      if (horizontal) {
+        domain = [0, x.length]
       } else {
-        for (let s = 0; s < visible.length; s++) {
-          const col = visible[s]!.y
-          const end = Math.min(slice.end, col.length)
-          for (let i = slice.start; i < end; i++) {
-            const v = col[i]
-            if (v === undefined || !Number.isFinite(v)) continue
-            if (v < lo) lo = v
-            if (v > hi) hi = v
+        const [xMin, xMax] = root.xDomain()
+        const slice = visibleSlice(x, xMin, xMax)
+        let lo = baseline
+        let hi = baseline
+        if (stacked) {
+          for (let i = slice.start; i < slice.end; i++) {
+            let pos = baseline
+            let neg = baseline
+            for (let s = 0; s < visible.length; s++) {
+              const v = visible[s]!.y[i]
+              if (v === undefined || !Number.isFinite(v)) continue
+              if (v >= 0) pos += v
+              else neg += v
+            }
+            if (pos > hi) hi = pos
+            if (neg < lo) lo = neg
+          }
+        } else {
+          for (let s = 0; s < visible.length; s++) {
+            const col = visible[s]!.y
+            const end = Math.min(slice.end, col.length)
+            for (let i = slice.start; i < end; i++) {
+              const v = col[i]
+              if (v === undefined || !Number.isFinite(v)) continue
+              if (v < lo) lo = v
+              if (v > hi) hi = v
+            }
           }
         }
-      }
-      if (Number.isFinite(lo) && Number.isFinite(hi)) {
-        const span = hi - lo
-        const pad = span > 0 ? span * 0.08 : 1
-        domain = [lo < baseline ? lo - pad : baseline, hi > baseline ? hi + pad : baseline + pad]
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          const span = hi - lo
+          const pad = span > 0 ? span * 0.08 : 1
+          domain = [lo < baseline ? lo - pad : baseline, hi > baseline ? hi + pad : baseline + pad]
+        }
       }
     }
-    const unregister = subplot.registerDomainContribution(ownerKey, domain)
+    const unregister = subplot.registerDomainContribution(ownerKey, domain, props.yAxis ?? "left")
     onCleanup(unregister)
   })
 
   createEffect(() => {
-    const unregister = subplot.registerSampler(ownerKey, dataX => {
+    const unregister = subplot.registerSampler(ownerKey, (dataX, paneDataY) => {
       const x = resolvedX()
       const visible = visibleSeries()
       if (x.length === 0 || visible.length === 0) return []
-      const idx = nearestMonotonicIndex(x, dataX)
+      const horizontal = props.orientation === "horizontal"
+      const idx = nearestMonotonicIndex(x, horizontal ? paneDataY : dataX)
       if (idx < 0 || idx >= x.length) return []
       const stacked = props.mode === "stacked"
       const baseline = props.baseline ?? 0
+      const activeAxis = props.yAxis ?? "left"
       let posAcc = baseline
       let negAcc = baseline
       const out: ChartPointSample[] = []
@@ -196,14 +211,14 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
         const item = visible[s]!
         const v = item.y[idx]
         if (v === undefined || !Number.isFinite(v)) continue
-        let snapY = v
+        let snapVal = v
         if (stacked) {
           if (v >= 0) {
             posAcc += v
-            snapY = posAcc
+            snapVal = posAcc
           } else {
             negAcc += v
-            snapY = negAcc
+            snapVal = negAcc
           }
         }
         out.push({
@@ -213,8 +228,9 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
           label: item.label,
           color: item.color,
           value: v,
-          snapX: x[idx],
-          snapY,
+          snapX: horizontal ? snapVal : x[idx],
+          snapY: horizontal ? x[idx] : snapVal,
+          yAxis: activeAxis,
         })
       }
       return out
@@ -229,8 +245,63 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
       const x = resolvedX()
       const visible = visibleSeries()
       if (x.length === 0 || visible.length === 0) return
-      const idx = nearestMonotonicIndex(x, evt.dataX)
+      const horizontal = props.orientation === "horizontal"
+      const idx = nearestMonotonicIndex(x, horizontal ? evt.dataY : evt.dataX)
       if (idx < 0 || idx >= x.length) return
+
+      const baseline = props.baseline ?? 0
+      const stacked = props.mode === "stacked"
+
+      if (horizontal) {
+        const ys = subplot.yScaleForHeight(evt.plotHeight, props.yAxis ?? "left")
+        const slotH = estimateColumnSlotWidth(x, ys, evt.plotHeight, 0, x.length)
+        const ratio = Math.max(0.1, Math.min(1, props.barRatio ?? 0.72))
+        const groupH = Math.max(2, slotH * ratio)
+        const centerY = ys.toRange(x[idx]!)
+        if (Math.abs(evt.plotY - centerY) > Math.max(12, groupH * 0.65)) return
+        if (stacked) {
+          let posAcc = baseline
+          let negAcc = baseline
+          let hit: ChartBarHit | undefined
+          let bestDist = Infinity
+          for (let s = 0; s < visible.length; s++) {
+            const item = visible[s]!
+            const v = item.y[idx]
+            if (v === undefined || !Number.isFinite(v)) continue
+            const base = v >= 0 ? posAcc : negAcc
+            const top = base + v
+            if (v >= 0) posAcc = top
+            else negAcc = top
+            const lo = Math.min(base, top)
+            const hi = Math.max(base, top)
+            if (evt.dataX >= lo && evt.dataX <= hi) {
+              hit = { seriesId: item.id, label: item.label, index: idx, x: x[idx]!, value: v, stackBase: base, stackTop: top }
+              break
+            }
+            const dist = Math.abs(evt.dataX - (lo + hi) * 0.5)
+            if (dist < bestDist) {
+              bestDist = dist
+              hit = { seriesId: item.id, label: item.label, index: idx, x: x[idx]!, value: v, stackBase: base, stackTop: top }
+            }
+          }
+          if (hit) onBarClick(hit)
+        } else {
+          const count = visible.length
+          const gap = count > 1 ? Math.max(0, props.barGap ?? 2) : 0
+          let barH = Math.max(1, (groupH - gap * (count - 1)) / count)
+          if (props.maxBarWidth !== undefined) barH = Math.min(barH, props.maxBarWidth)
+          const totalH = barH * count + gap * (count - 1)
+          const top0 = centerY - totalH * 0.5
+          let sIdx = Math.floor((evt.plotY - top0) / Math.max(1, barH + gap))
+          sIdx = Math.max(0, Math.min(count - 1, sIdx))
+          const item = visible[sIdx]!
+          const v = item.y[idx]
+          if (v !== undefined && Number.isFinite(v)) {
+            onBarClick({ seriesId: item.id, label: item.label, index: idx, x: x[idx]!, value: v, stackBase: baseline, stackTop: v })
+          }
+        }
+        return
+      }
 
       const xs = subplot.xScaleForWidth(evt.plotWidth)
       const [xMin, xMax] = root.xDomain()
@@ -241,8 +312,6 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
       const centerX = xs.toRange(x[idx]!)
       if (Math.abs(evt.plotX - centerX) > Math.max(12, groupW * 0.65)) return
 
-      const baseline = props.baseline ?? 0
-      const stacked = props.mode === "stacked"
       if (stacked) {
         let posAcc = baseline
         let negAcc = baseline
@@ -312,18 +381,106 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
         if (x.length === 0 || visible.length === 0) return
 
         const xs = subplot.xScaleForWidth(w)
-        const ys = subplot.yScaleForHeight(h)
+        const ys = subplot.yScaleForHeight(h, props.yAxis ?? "left")
+        const horizontal = props.orientation === "horizontal"
+        const baseline = props.baseline ?? 0
+        const stacked = props.mode === "stacked"
+        const radius = Math.max(0, props.radius ?? 3)
+        const ratio = Math.max(0.1, Math.min(1, props.barRatio ?? 0.72))
+        const hover = root.hover()
+        const showLabels = Boolean(props.showLabels)
+        const formatLabel = props.formatLabel ?? ((v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1)))
+        const labelFont = "500 10px ui-monospace, SFMono-Regular, Menlo, monospace"
+
+        if (horizontal) {
+          const hoveredIdx = hover ? nearestMonotonicIndex(x, hover.paneDataY) : -1
+          const slotH = estimateColumnSlotWidth(x, ys, h, 0, x.length)
+          const groupH = Math.max(2, slotH * ratio)
+          if (hoveredIdx >= 0 && hoveredIdx < x.length) {
+            const hy = ys.toRange(x[hoveredIdx]!)
+            const hlH = Math.max(groupH + 6, slotH * 0.88)
+            canvas.fillRect(0, hy - hlH * 0.5, w, hlH, withAlpha(canvas.resolveColor("accent"), 0.08), 4)
+          }
+
+          if (stacked) {
+            let barH = groupH
+            if (props.maxBarWidth !== undefined) barH = Math.min(barH, props.maxBarWidth)
+            for (let i = 0; i < x.length; i++) {
+              const cy = ys.toRange(x[i]!)
+              const by = cy - barH * 0.5
+              if (by + barH < 0 || by > h) continue
+              let posAcc = baseline
+              let negAcc = baseline
+              const isHovered = i === hoveredIdx
+              for (let s = 0; s < visible.length; s++) {
+                const item = visible[s]!
+                const v = item.y[i]
+                if (v === undefined || !Number.isFinite(v) || v === 0) continue
+                const x0 = v >= 0 ? posAcc : negAcc
+                const x1 = x0 + v
+                if (v >= 0) posAcc = x1
+                else negAcc = x1
+                const px0 = xs.toRange(x0)
+                const px1 = xs.toRange(x1)
+                const left = Math.min(px0, px1)
+                const bw = Math.max(1, Math.abs(px1 - px0))
+                const alpha = isHovered ? Math.min(1, (item.opacity ?? 0.88) + 0.12) : (item.opacity ?? 0.88)
+                const fill = withAlpha(canvas.resolveColor(item.color), alpha)
+                const r = s === visible.length - 1 ? Math.min(radius, bw * 0.5, barH * 0.5) : 0
+                canvas.fillRect(left, by, bw, barH, fill, r)
+              }
+              if (showLabels && posAcc !== baseline) {
+                const tipX = Math.min(w - 4, xs.toRange(posAcc) + 5)
+                canvas.fillText(formatLabel(posAcc), tipX, cy - 6, { font: labelFont, color: "mutedText", align: "start", lineHeight: 12 })
+              }
+            }
+          } else {
+            const count = visible.length
+            const gap = count > 1 ? Math.max(0, props.barGap ?? 2) : 0
+            let barH = Math.max(1, (groupH - gap * (count - 1)) / count)
+            if (props.maxBarWidth !== undefined) barH = Math.min(barH, props.maxBarWidth)
+            const totalH = barH * count + gap * (count - 1)
+            const baseX = xs.toRange(baseline)
+
+            for (let i = 0; i < x.length; i++) {
+              const cy = ys.toRange(x[i]!)
+              const top0 = cy - totalH * 0.5
+              if (top0 + totalH < 0 || top0 > h) continue
+              const isHovered = i === hoveredIdx
+              for (let s = 0; s < count; s++) {
+                const item = visible[s]!
+                const v = item.y[i]
+                if (v === undefined || !Number.isFinite(v)) continue
+                const px = xs.toRange(v)
+                const left = Math.min(baseX, px)
+                const bw = Math.max(1, Math.abs(px - baseX))
+                const by = top0 + s * (barH + gap)
+                const alpha = isHovered ? Math.min(1, (item.opacity ?? 0.88) + 0.12) : (item.opacity ?? 0.88)
+                const fill = withAlpha(canvas.resolveColor(item.color), alpha)
+                const r = Math.min(radius, bw * 0.5, barH * 0.5)
+                canvas.fillRect(left, by, bw, barH, fill, r)
+                if (showLabels) {
+                  const isNeg = v < baseline
+                  const lx = isNeg ? Math.max(4, left - 4) : Math.min(w - 4, left + bw + 5)
+                  canvas.fillText(formatLabel(v), lx, by + barH * 0.5 - 6, {
+                    font: labelFont,
+                    color: "mutedText",
+                    align: isNeg ? "end" : "start",
+                    lineHeight: 12,
+                  })
+                }
+              }
+            }
+          }
+          return
+        }
+
         const [xMin, xMax] = root.xDomain()
         const slice = visibleSlice(x, xMin, xMax)
         if (slice.count === 0) return
 
         const slotW = estimateColumnSlotWidth(x, xs, w, slice.start, slice.end)
-        const ratio = Math.max(0.1, Math.min(1, props.barRatio ?? 0.72))
         const groupW = Math.max(2, slotW * ratio)
-        const baseline = props.baseline ?? 0
-        const stacked = props.mode === "stacked"
-        const radius = Math.max(0, props.radius ?? 3)
-        const hover = root.hover()
         const hoveredIdx = hover ? nearestMonotonicIndex(x, hover.dataX) : -1
 
         // Subtle column highlight behind hovered category/bin
@@ -360,6 +517,10 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
               const r = s === visible.length - 1 ? Math.min(radius, barW * 0.5, bh * 0.5) : 0
               canvas.fillRect(bx, top, barW, bh, fill, r)
             }
+            if (showLabels && posAcc !== baseline) {
+              const labelY = Math.max(1, ys.toRange(posAcc) - 14)
+              canvas.fillText(formatLabel(posAcc), cx, labelY, { font: labelFont, color: "mutedText", align: "center", lineHeight: 12 })
+            }
           }
         } else {
           const count = visible.length
@@ -386,6 +547,10 @@ export function ChartBarSeries(props: ChartBarSeriesProps): Child {
               const fill = withAlpha(canvas.resolveColor(item.color), alpha)
               const r = Math.min(radius, barW * 0.5, bh * 0.5)
               canvas.fillRect(bx, top, barW, bh, fill, r)
+              if (showLabels) {
+                const ly = v < baseline ? Math.min(h - 12, top + bh + 2) : Math.max(1, top - 14)
+                canvas.fillText(formatLabel(v), bx + barW * 0.5, ly, { font: labelFont, color: "mutedText", align: "center", lineHeight: 12 })
+              }
             }
           }
         }
@@ -432,6 +597,8 @@ export interface ChartCandlestickSeriesProps {
   readonly maxCandleWidth?: number
   /** Optional OHLC formatter for `<ChartTooltip>`. */
   readonly formatValue?: (v: number) => string
+  /** Target Y-axis (`"left"` or `"right"`). Defaults to `"left"`. */
+  readonly yAxis?: ChartYAxisSide
   /** Invoked when a candle is clicked. */
   readonly onCandleClick?: (hit: ChartCandleHit) => void
 }
@@ -488,7 +655,7 @@ export function ChartCandlestickSeries(props: ChartCandlestickSeriesProps): Chil
         domain = [lo - pad, hi + pad]
       }
     }
-    const unregister = subplot.registerDomainContribution(ownerKey, domain)
+    const unregister = subplot.registerDomainContribution(ownerKey, domain, props.yAxis ?? "left")
     onCleanup(unregister)
   })
 
@@ -521,6 +688,7 @@ export function ChartCandlestickSeries(props: ChartCandlestickSeriesProps): Chil
         formatted: `O ${fmt(o)} · H ${fmt(h)} · L ${fmt(l)} · C ${fmt(c)}`,
         snapX: x[idx],
         snapY: c,
+        yAxis: props.yAxis ?? "left",
       }]
     })
     onCleanup(unregister)
@@ -574,7 +742,7 @@ export function ChartCandlestickSeries(props: ChartCandlestickSeriesProps): Chil
         if (n === 0) return
 
         const xs = subplot.xScaleForWidth(w)
-        const ys = subplot.yScaleForHeight(h)
+        const ys = subplot.yScaleForHeight(h, props.yAxis ?? "left")
         const [xMin, xMax] = root.xDomain()
         const slice = visibleSlice(x, xMin, xMax)
         const end = Math.min(slice.end, n)
@@ -667,6 +835,8 @@ export interface ChartScatterSeriesProps {
   readonly shape?: ChartScatterShape
   /** Max 2D pixel distance for hover snap and click hit-testing (default `20`). */
   readonly hitRadius?: number
+  /** Target Y-axis (`"left"` or `"right"`). Defaults to `"left"`. */
+  readonly yAxis?: ChartYAxisSide
   /** Invoked when a scatter point is clicked. */
   readonly onPointClick?: (hit: ChartScatterHit) => void
 }
@@ -721,9 +891,10 @@ export function ChartScatterSeries(props: ChartScatterSeriesProps): Child {
     const n = Math.min(x.length, y.length)
     if (n === 0 || plotW <= 0 || plotH <= 0) return -1
     const xs = subplot.xScaleForWidth(plotW)
-    const ys = subplot.yScaleForHeight(plotH)
+    const pointerYs = subplot.yScaleForHeight(plotH, "left")
+    const ys = subplot.yScaleForHeight(plotH, props.yAxis ?? "left")
     const px = xs.toRange(dataX)
-    const py = ys.toRange(paneDataY)
+    const py = pointerYs.toRange(paneDataY)
     const maxDist = props.hitRadius ?? 20
     const maxDistSq = maxDist * maxDist
 
@@ -791,7 +962,7 @@ export function ChartScatterSeries(props: ChartScatterSeriesProps): Child {
         domain = [lo - pad, hi + pad]
       }
     }
-    const unregister = subplot.registerDomainContribution(ownerKey, domain)
+    const unregister = subplot.registerDomainContribution(ownerKey, domain, props.yAxis ?? "left")
     onCleanup(unregister)
   })
 
@@ -813,6 +984,7 @@ export function ChartScatterSeries(props: ChartScatterSeriesProps): Child {
         value: yv,
         snapX: xv,
         snapY: yv,
+        yAxis: props.yAxis ?? "left",
       }]
     })
     onCleanup(unregister)
@@ -855,7 +1027,7 @@ export function ChartScatterSeries(props: ChartScatterSeriesProps): Child {
         if (n === 0) return
 
         const xs = subplot.xScaleForWidth(w)
-        const ys = subplot.yScaleForHeight(h)
+        const ys = subplot.yScaleForHeight(h, props.yAxis ?? "left")
         const opacity = props.opacity ?? 0.85
         const shape = props.shape ?? "circle"
         const hover = root.hover()

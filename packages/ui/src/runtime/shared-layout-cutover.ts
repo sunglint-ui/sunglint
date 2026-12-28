@@ -220,9 +220,9 @@ export function runSharedDirectDrawFrame(
       }
       if (kind === "paragraph" && (work & PaintWork.External)) {
         const pp = node.spec.props
-        let hasHref = false
-        if (pp.runs) for (let i = 0; i < pp.runs.length; i++) if (pp.runs[i].href) { hasHref = true; break }
-        if (pp.selectable !== false || pp.drawBackground !== undefined || hasHref ||
+        let hasRunOverlay = false
+        if (pp.runs) for (let i = 0; i < pp.runs.length; i++) if (pp.runs[i].href || pp.runs[i].box) { hasRunOverlay = true; break }
+        if (pp.selectable !== false || pp.drawBackground !== undefined || hasRunOverlay ||
             state.directExternalDraws.has(h) || directSelection?.getEntry(node)) {
           drawCallbacks += syncDirectParagraphExternal(
             node, backend, rootTheme, text, rasterizer, imageTextures, scale, now, textRevision, state, cmd, uniforms,
@@ -311,12 +311,23 @@ export function runSharedDirectDrawFrame(
   const flushScrollGlyphRoots = (): void => {
     if (!rasterizer || state.scratchScrollGlyphRoots.length === 0) return
     for (let i = 0; i < state.scratchScrollGlyphRoots.length; i++) {
-      syncScrollSubtreeGlyphs(state.scratchScrollGlyphRoots[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd)
+      syncScrollSubtreeGlyphs(state.scratchScrollGlyphRoots[i], backend, rootTheme, rasterizer, scale, textRevision, state, cmd, directSelection)
     }
     state.scratchScrollGlyphRoots.length = 0
   }
 
-  const syncDirectScrollsInScope = (scope: TreeSyncScope, forceViewportLayout: boolean, paintRefilledRows: boolean): void => {
+  const captureForceScrolls = (scope: TreeSyncScope, forceAll: boolean): boolean | Set<HostNode> => {
+    if (forceAll || scope.scrollNodes.size === 0) return forceAll
+    let dirty: Set<HostNode> | undefined
+    for (const sc of scope.scrollNodes) {
+      if (scope.dirtyIslands.has(sc) || scope.dirtyNodes.has(sc) || scope.directDirtyNodes.has(sc) || scope.dirtyTopologyParents.has(sc)) {
+        ;(dirty ??= new Set()).add(sc)
+      }
+    }
+    return dirty ?? false
+  }
+
+  const syncDirectScrollsInScope = (scope: TreeSyncScope, forceViewportLayout: boolean | ReadonlySet<HostNode>, paintRefilledRows: boolean): void => {
     if (scope.scrollNodes.size === 0) return
     const focused = getFocusedNode?.()
     for (const sc of Array.from(scope.scrollNodes)) {
@@ -325,9 +336,10 @@ export function runSharedDirectDrawFrame(
       const g = backend.chunkViews(soaHandleChunk(sh)).geoF32, sb = soaHandleSlot(sh) * SOA_GEO_STRIDE
       const gw = g[sb + HG_BOUNDS_W], gh = g[sb + HG_BOUNDS_H], cw = g[sb + HG_CONTENT_W], ch = g[sb + HG_CONTENT_H]
       const isViewport = viewportLayoutOf(sc) !== undefined
+      const forceForSc = typeof forceViewportLayout === "boolean" ? forceViewportLayout : forceViewportLayout.has(sc)
       if (directScroll && jsLayout) {
         const prevJsTextLayouts = jsLayout.textLayouts
-        const res = directScroll.syncScrollNode(sc, jsLayout, gw, gh, cw, ch, forceViewportLayout, focused, isViewport ? directSelection?.getRetainedNodes(sc) : undefined)
+        const res = directScroll.syncScrollNode(sc, jsLayout, gw, gh, cw, ch, forceForSc, focused, isViewport ? directSelection?.getRetainedNodes(sc) : undefined)
         textLayouts += jsLayout.textLayouts - prevJsTextLayouts
         state.setDirectScrollResolved(sh, res.scrollX, res.scrollY)
         const refill = isViewport && (res.viewportRefilled || !state.syncedViewportHandles.has(sh))
@@ -416,6 +428,7 @@ export function runSharedDirectDrawFrame(
     restoreLayoutTopoBeforeLayout(main)
     if (main.directFlipNodes.size > 0) captureDirectFlip(main)
     const wasFullSync = main.fullSyncNeeded || !root.sharedHandle
+    const forceMainScrolls = captureForceScrolls(main, wasFullSync || viewportChanged || main.lastTextRevision !== textRevision)
     const layoutRes = runSharedBackendLayout(root, viewportWidth, viewportHeight, backend, dirtyPaint, state, text, textRevision, jsLayout, values)
     textLayouts = layoutRes.textLayouts; passes = layoutRes.passes
     globalLayoutChanged = layoutRes.globalBoundsChanged; anyBoundsChanged = Boolean(layoutRes.anyBoundsChanged)
@@ -423,7 +436,7 @@ export function runSharedDirectDrawFrame(
     const willFullPaint = wasFullSync || needFullPaint
     syncPaintChildrenInScope(main, !willFullPaint)
     syncContainerIslandsInScope(main, !willFullPaint)
-    syncDirectScrollsInScope(main, true, !willFullPaint)
+    syncDirectScrollsInScope(main, forceMainScrolls, !willFullPaint)
     if (viewportLayoutPasses > 0) globalLayoutChanged = true
     if (willFullPaint) paintAll(root, main)
     else paintChanges(main, true)
@@ -555,8 +568,10 @@ export function runSharedDirectDrawFrame(
         ovScope.lastDirectTextRevision !== textRevision || ovScope.lastDirectDegraded !== degraded
 
       let panelBounds = ovScope.lastOverlayPanelBounds
+      let forceOvScrolls: boolean | Set<HostNode> = false
       if (ovNeedLayout || !panelBounds) {
         const prevPanel = ovScope.lastOverlayPanelBounds
+        forceOvScrolls = captureForceScrolls(ovScope, Boolean(ovScope.fullSyncNeeded || !ov.root.sharedHandle || !prevPanel || ovScope.lastTextRevision !== textRevision || overlayOpts.overlaysDirty || overlayOpts.dirtyOverlayLayouts?.has(ov)))
         restoreLayoutTopoBeforeLayout(ovScope)
         if (ovScope.directFlipNodes.size > 0) captureDirectFlip(ovScope, ov)
         const res = runSharedOverlayLayout(ov, targetBounds, placement, anchorBounds, backend, dirtyPaint, state, text, textRevision, jsLayout, true, values)
@@ -578,7 +593,7 @@ export function runSharedDirectDrawFrame(
 
       syncPaintChildrenInScope(ovScope, !ovNeedFullPaint)
       if (ovNeedLayout) syncContainerIslandsInScope(ovScope, false)
-      syncDirectScrollsInScope(ovScope, ovNeedLayout, !ovNeedFullPaint)
+      syncDirectScrollsInScope(ovScope, forceOvScrolls, !ovNeedFullPaint)
       if (ovNeedFullPaint) {
         paintNode(ov.backdrop, PaintWork.Box)
         paintNode(ov.panel, PaintWork.Box)

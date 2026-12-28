@@ -24,6 +24,12 @@ const SOLID_COLOR_PURE_EXPORTS: ReadonlySet<string> = new Set([
   "formatHexColor",
 ])
 
+const OPAQUE_PURE_EXPORTS: ReadonlySet<string> = new Set([
+  "twTok",
+  "twBox",
+  "twStyle",
+])
+
 const PURE_MATH_METHODS: ReadonlySet<string> = new Set([
   "abs", "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh",
   "cbrt", "ceil", "clz32", "cos", "cosh", "exp", "expm1", "floor", "fround",
@@ -177,7 +183,7 @@ function isSimpleLiteral(node: t.Node): boolean {
     case "TemplateLiteral":
       return expr.expressions.length === 0
     case "UnaryExpression":
-      return (expr.operator === "-" || expr.operator === "+" || expr.operator === "!") && isSimpleLiteral(expr.argument)
+      return (expr.operator === "-" || expr.operator === "+" || expr.operator === "!" || expr.operator === "void") && isSimpleLiteral(expr.argument)
     default:
       return false
   }
@@ -385,7 +391,9 @@ export class StaticScopeAnalyzer {
       for (const [local, imported] of this.pureRuntimeImports) {
         const fact = this.ensureFact(scope, local, { isConst: true, pureRuntimeImport: imported })
         fact.fnPurity = "pureScalar"
-        fact.fnReturn = SOLID_COLOR_PURE_EXPORTS.has(imported) ? "solidColor" : "primitive"
+        fact.fnReturn = SOLID_COLOR_PURE_EXPORTS.has(imported)
+          ? "solidColor"
+          : OPAQUE_PURE_EXPORTS.has(imported) ? "unknown" : "primitive"
       }
     }
 
@@ -1378,7 +1386,7 @@ export class StaticScopeAnalyzer {
         }
         return hasTsCast && tier === "eager" ? "lazy" : tier
       case "UnaryExpression":
-        if (expr.operator === "-" || expr.operator === "+" || expr.operator === "!") {
+        if (expr.operator === "-" || expr.operator === "+" || expr.operator === "!" || expr.operator === "void") {
           if (!join(this.hoistTier(expr.argument, scope))) return "none"
           return hasTsCast && tier === "eager" ? "lazy" : tier
         }
@@ -1686,6 +1694,13 @@ export class StaticScopeAnalyzer {
       return this.isStaticSolidColorMember(expr, scope)
     }
     return false
+  }
+
+  /** True when `name` resolves to a non-reassigned intra-module function declared with 0 parameters (`function Foo()`). */
+  isZeroParamFunction(name: string, scope: LexicalScope | undefined): boolean {
+    if (this.opaque || !scope) return false
+    const fact = this.lookup(scope, name)
+    return Boolean(fact && !fact.written && fact.fnNode && fact.fnNode.params.length === 0)
   }
 
   /** True when `node` evaluates to a static finite numeric scalar (keeps `CAP_NONE` for `radius`). */

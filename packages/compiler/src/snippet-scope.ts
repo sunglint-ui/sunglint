@@ -87,6 +87,7 @@ function isNonReferenceIdentifier(node: t.Identifier, parent: t.Node | undefined
     case "ImportNamespaceSpecifier":
     case "ExportSpecifier":
     case "MetaProperty":
+    case "PrivateName":
       return true
     default:
       return false

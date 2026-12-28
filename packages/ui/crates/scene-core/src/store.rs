@@ -274,6 +274,12 @@ pub struct NodeGlyphs {
     pub words: Vec<u32>,
 }
 
+/// Compares records in place. A slice `==` calls `memcmp`, for which WebAssembly has no instruction.
+#[inline(always)]
+pub(crate) fn words_equal(a: &[u32], b: &[u32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
+}
+
 /// Visual identity is the packed record except the placement index (word 10),
 /// plus the texture at this ordinal. Run partitioning has no visual meaning.
 /// Both streams have already passed the 12-word and run-length checks.
@@ -303,7 +309,7 @@ fn glyph_diff_bounds(
     };
     for (a, b) in old.iter().zip(new) {
         let same_texture = same_runs || before.next() == after.next();
-        if !same_texture || a[11] != b[11] || a[..10] != b[..10] {
+        if !same_texture || a[11] != b[11] || !words_equal(&a[..10], &b[..10]) {
             include(a);
             include(b);
         }
@@ -1493,7 +1499,7 @@ impl SoASceneCore {
                     && old.max_x.to_bits() == max_x.to_bits()
                     && old.max_y.to_bits() == max_y.to_bits()
                     && old.runs == runs
-                    && old.words == glyph_words
+                    && words_equal(&old.words, glyph_words)
             })
         {
             return true;

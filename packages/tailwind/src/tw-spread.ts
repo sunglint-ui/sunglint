@@ -1,6 +1,11 @@
 import type { ImportDeclaration, JSXElement, Node, ObjectExpression } from "@babel/types"
 import type MagicString from "magic-string"
-import { mergeTwHostProps } from "@sunglint/ui/internal/class-token"
+import {
+  isCompiledVarRef, mergeTwHostProps,
+  TW_BOX_EXTRA, TW_BOX_GAP, TW_BOX_HEIGHT, TW_BOX_PAD_ALL, TW_BOX_PAD_B, TW_BOX_PAD_L, TW_BOX_PAD_R, TW_BOX_PAD_T,
+  TW_BOX_STYLE, TW_BOX_WIDTH, TW_STYLE_BORDER_COLOR, TW_STYLE_BORDER_WIDTH, TW_STYLE_EXTRA, TW_STYLE_FILL,
+  TW_STYLE_RADIUS,
+} from "@sunglint/ui/internal/class-token"
 import type { CompiledAppearance, CompiledComponentClass, StyleTarget } from "./compiler.ts"
 
 const uiPackage = "@sunglint/ui"
@@ -42,35 +47,188 @@ export function resolveHostTarget(element: Element, binding: (local: string) => 
 
 export interface EmitHelpers {
   readVariant(): string
+  twTok(): string
+  twBox(): string
+  twStyle(): string
 }
 
-/** Emit a compiled `CompiledAppearance` as an inline JS object (or reactive branch IIFE when variants exist). */
+function containsVarRef(value: unknown): boolean {
+  if (isCompiledVarRef(value)) return true
+  if (Array.isArray(value)) return value.some(containsVarRef)
+  if (value && typeof value === "object") {
+    for (const v of Object.values(value)) if (containsVarRef(v)) return true
+  }
+  return false
+}
+
+function isPlainBorderObj(value: unknown): value is { width?: unknown; color?: unknown } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length === 0) return false
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]
+    if (k !== "width" && k !== "color") return false
+    if (containsVarRef((value as Record<string, unknown>)[k])) return false
+  }
+  return true
+}
+
+function isPlainPaddingEdges(
+  value: unknown,
+): value is { top?: number; right?: number; bottom?: number; left?: number } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length === 0) return false
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]
+    if (k !== "top" && k !== "right" && k !== "bottom" && k !== "left") return false
+    const edge = (value as Record<string, unknown>)[k]
+    if (typeof edge !== "number" || !Number.isFinite(edge)) return false
+  }
+  return true
+}
+
+const twStyleDefaults = ["", "void 0", "void 0", "void 0", "void 0", "null"]
+const twBoxDefaults = ["", "null", "0", "0", "0", "0", "void 0", "void 0", "void 0", "null"]
+
+function emitStructuredStyle(style: Record<string, unknown>, helpers: EmitHelpers): string | undefined {
+  const hasPaintEffect = style.paintEffect !== undefined
+  let sMask = 0
+  let sFill: unknown
+  let sRadius: unknown
+  let sBw: unknown
+  let sBc: unknown
+  let sExtra: Record<string, unknown> | undefined
+
+  for (const [k, v] of Object.entries(style)) {
+    if (v === undefined) continue
+    if (k === "fill" && !hasPaintEffect && !containsVarRef(v)) {
+      sMask |= TW_STYLE_FILL
+      sFill = v
+    } else if (k === "radius" && !containsVarRef(v)) {
+      sMask |= TW_STYLE_RADIUS
+      sRadius = v
+    } else if (k === "border" && isPlainBorderObj(v)) {
+      if (v.width !== undefined) { sMask |= TW_STYLE_BORDER_WIDTH; sBw = v.width }
+      if (v.color !== undefined) { sMask |= TW_STYLE_BORDER_COLOR; sBc = v.color }
+    } else {
+      ;(sExtra ??= {})[k] = v
+    }
+  }
+  if (sMask === 0) return undefined
+  if (sExtra) sMask |= TW_STYLE_EXTRA
+
+  const args = [
+    String(sMask),
+    (sMask & TW_STYLE_FILL) !== 0 ? emitValue(sFill) : "void 0",
+    (sMask & TW_STYLE_RADIUS) !== 0 ? emitValue(sRadius) : "void 0",
+    (sMask & TW_STYLE_BORDER_WIDTH) !== 0 ? emitValue(sBw) : "void 0",
+    (sMask & TW_STYLE_BORDER_COLOR) !== 0 ? emitValue(sBc) : "void 0",
+    sExtra ? emitValue(sExtra) : "null",
+  ]
+  while (args.length > 1 && args[args.length - 1] === twStyleDefaults[args.length - 1]) args.pop()
+  return `${helpers.twStyle()}(${args.join(",")})`
+}
+
+function emitStructuredBox(appearance: CompiledAppearance, helpers: EmitHelpers): string {
+  let bMask = 0
+  let styleExpr: string | undefined
+  let padT = 0
+  let padR = 0
+  let padB = 0
+  let padL = 0
+  let gap: unknown
+  let width: unknown
+  let height: unknown
+  let bExtra: Record<string, unknown> | undefined
+
+  for (const [k, v] of Object.entries(appearance)) {
+    if (v === undefined) continue
+    if (k === "style" && v && typeof v === "object" && !Array.isArray(v)) {
+      const emitted = emitStructuredStyle(v as Record<string, unknown>, helpers)
+      if (emitted) {
+        bMask |= TW_BOX_STYLE
+        styleExpr = emitted
+      } else {
+        ;(bExtra ??= {})[k] = v
+      }
+    } else if (k === "padding") {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        bMask |= TW_BOX_PAD_ALL
+        padT = v
+      } else if (isPlainPaddingEdges(v)) {
+        if (v.top !== undefined) { bMask |= TW_BOX_PAD_T; padT = v.top }
+        if (v.right !== undefined) { bMask |= TW_BOX_PAD_R; padR = v.right }
+        if (v.bottom !== undefined) { bMask |= TW_BOX_PAD_B; padB = v.bottom }
+        if (v.left !== undefined) { bMask |= TW_BOX_PAD_L; padL = v.left }
+      } else {
+        ;(bExtra ??= {})[k] = v
+      }
+    } else if (k === "gap" && !containsVarRef(v)) {
+      bMask |= TW_BOX_GAP
+      gap = v
+    } else if (k === "width" && !containsVarRef(v)) {
+      bMask |= TW_BOX_WIDTH
+      width = v
+    } else if (k === "height" && !containsVarRef(v)) {
+      bMask |= TW_BOX_HEIGHT
+      height = v
+    } else {
+      ;(bExtra ??= {})[k] = v
+    }
+  }
+
+  if (bMask === 0) return emitValue(appearance)
+  if (bExtra) bMask |= TW_BOX_EXTRA
+
+  const args = [
+    String(bMask),
+    styleExpr ?? "null",
+    String(padT),
+    String(padR),
+    String(padB),
+    String(padL),
+    (bMask & TW_BOX_GAP) !== 0 ? emitValue(gap) : "void 0",
+    (bMask & TW_BOX_WIDTH) !== 0 ? emitValue(width) : "void 0",
+    (bMask & TW_BOX_HEIGHT) !== 0 ? emitValue(height) : "void 0",
+    bExtra ? emitValue(bExtra) : "null",
+  ]
+  while (args.length > 1 && args[args.length - 1] === twBoxDefaults[args.length - 1]) args.pop()
+  return `${helpers.twBox()}(${args.join(",")})`
+}
+
+/** Emit a compiled `CompiledAppearance` as a structured `TwBox` patch (or reactive branch IIFE when variants exist). */
 export function emitCompiledAppearance(
   appearance: CompiledAppearance,
   helpers: EmitHelpers,
+  isBox = false,
 ): string {
   const { variants } = appearance
   if (variants) {
+    const last = variants.styles.length - 1
     return `(() => {switch (${helpers.readVariant()}(${emitValue(variants.widths)},${variants.dark})){\n` +
-      variants.styles.map((style, branch) => `case ${branch}: return ${emitValue(style)};\n`).join("") + `}})()`
+      variants.styles.map((style, branch) =>
+        `${branch === last ? "default" : `case ${branch}`}: return ${isBox ? emitStructuredBox(style, helpers) : emitValue(style)};\n`,
+      ).join("") + `}})()`
   }
-  return emitValue(appearance)
+  return isBox ? emitStructuredBox(appearance, helpers) : emitValue(appearance)
 }
 
-/** Emit a dual-channel `CompiledComponentClass` token (`{ __sunglintTw: true, box, text }`) for `class` / `cn(...)`. */
+/** Emit a monomorphic dual-channel `TwClassToken` (`twTok(box?, text?)`) for `class` / `cn(...)`. */
 export function emitComponentClassToken(
   compiled: CompiledComponentClass,
   helpers: EmitHelpers,
 ): string {
-  const fields: string[] = ["__sunglintTw:true"]
-  const emitChannel = (name: "box" | "text", appearance: CompiledAppearance | undefined) => {
-    if (!appearance) return
-    const value = emitCompiledAppearance(appearance, helpers)
-    fields.push(`${name}:${appearance.variants ? "()=>" : ""}${value}`)
+  const emitChannel = (appearance: CompiledAppearance | undefined, isBox: boolean): string | undefined => {
+    if (!appearance) return undefined
+    const value = emitCompiledAppearance(appearance, helpers, isBox)
+    return `${appearance.variants ? "()=>" : ""}${value}`
   }
-  emitChannel("box", compiled.box)
-  emitChannel("text", compiled.text)
-  return `({${fields.join(",")}})`
+  const boxExpr = emitChannel(compiled.box, true)
+  const textExpr = emitChannel(compiled.text, false)
+  if (textExpr !== undefined) return `${helpers.twTok()}(${boxExpr ?? "void 0"},${textExpr})`
+  if (boxExpr !== undefined) return `${helpers.twTok()}(${boxExpr})`
+  return `${helpers.twTok()}()`
 }
 
 function emitValue(value: unknown): string {
@@ -231,26 +389,29 @@ export function emitStaticClass(
 }
 
 /**
- * Split a static `class="..."` with `dark:` / responsive variants into static invariant JSX props
- * plus at most ONE reactive variant switch expression (preserving single `readTwVariant` call per host
- * while keeping the element eligible for `_$template` and avoiding `createSpreadHost`).
+ * Shared branch-splitting helper: decomposes a finite set of compile-time `CompiledAppearance[]` branches
+ * (either `dark:`/responsive variants or conditional literal Tailwind classes) into static invariant JSX props
+ * plus at most ONE reactive branch expression, eliminating `_mergeTwHostProps` and preserving `_$template`
+ * eligibility and integer slot bindings (`_$bindSlot`).
  */
-export function emitVariantStaticClass(
+function emitSplitBranchStaticClass(
   source: MagicString,
   attrs: readonly OpeningAttribute[],
   attr: Attribute,
-  patch: CompiledAppearance,
+  branchPatches: readonly (readonly CompiledAppearance[])[],
   isText: boolean,
-  helpers: EmitHelpers,
+  allowZeroVarying: boolean,
+  emitBranchExpr: (values: readonly unknown[]) => string,
 ): boolean {
-  const { variants } = patch
-  if (!variants || variants.styles.length === 0) return false
+  if (branchPatches.length === 0) return false
 
   const affected = new Set<string>()
-  for (const branch of variants.styles) {
-    for (const name of Object.keys(branch)) affected.add(name)
-    if (branch.padding !== undefined) { affected.add("paddingX"); affected.add("paddingY") }
-    if (branch.__font) affected.add("font")
+  for (const patches of branchPatches) {
+    for (const branch of patches) {
+      for (const name of Object.keys(branch)) affected.add(name)
+      if (branch.padding !== undefined) { affected.add("paddingX"); affected.add("paddingY") }
+      if (branch.__font) affected.add("font")
+    }
   }
 
   const replaced: Attribute[] = []
@@ -282,8 +443,8 @@ export function emitVariantStaticClass(
     return false
   }
 
-  const branchProps = variants.styles.map(branch =>
-    mergeTwHostProps([...beforeSegments, branch, ...afterSegments], isText),
+  const branchProps = branchPatches.map(patches =>
+    mergeTwHostProps([...beforeSegments, ...patches, ...afterSegments], isText),
   )
 
   const topKeys = new Set<string>()
@@ -340,8 +501,8 @@ export function emitVariantStaticClass(
     }
   }
 
-  // Keep single-read parity: only split when at most 1 field varies across variant branches.
-  if (varying.length > 1) return false
+  // Keep single-evaluation parity: only split when at most 1 field varies (and require >= 1 when condition may have side effects).
+  if (varying.length > 1 || (!allowZeroVarying && varying.length === 0)) return false
 
   if (dynamicStyle) {
     const varyingStyleKey = varying[0]?.kind === "style" ? varying[0].key : undefined
@@ -355,16 +516,12 @@ export function emitVariantStaticClass(
     }
   }
 
-  const emitVariantSwitch = (values: unknown[]): string =>
-    `(() => {switch (${helpers.readVariant()}(${emitValue(variants.widths)},${variants.dark})){\n` +
-    values.map((v, branch) => `case ${branch}: return ${emitSerializedValue(v)};\n`).join("") + `}})()`
-
   const fields: string[] = []
   for (const [k, v] of staticFields) {
     if (v !== undefined) fields.push(`${k}={${emitValue(v)}}`)
   }
   if (varying[0]?.kind === "prop") {
-    fields.push(`${varying[0].key}={${emitVariantSwitch(varying[0].values)}}`)
+    fields.push(`${varying[0].key}={${emitBranchExpr(varying[0].values)}}`)
   }
 
   const hasStyle = staticStyleFields.length > 0 || varying[0]?.kind === "style" || Boolean(dynamicStyle)
@@ -380,7 +537,7 @@ export function emitVariantStaticClass(
       }
     }
     if (varying[0]?.kind === "style") {
-      styleEntries.push(`${JSON.stringify(varying[0].key)}:${emitVariantSwitch(varying[0].values)}`)
+      styleEntries.push(`${JSON.stringify(varying[0].key)}:${emitBranchExpr(varying[0].values)}`)
     }
     if (dynamicStyle && dynamicStyle.afterClass) {
       for (const { key, code } of dynamicStyle.entries) styleEntries.push(`${JSON.stringify(key)}:(${code})`)
@@ -392,4 +549,59 @@ export function emitVariantStaticClass(
   if (fields.length) source.overwrite(attr.start!, attr.end!, fields.join(" "))
   else source.remove(attr.start!, attr.end!)
   return true
+}
+
+/**
+ * Split a static `class="..."` with `dark:` / responsive variants into static invariant JSX props
+ * plus at most ONE reactive variant switch expression (preserving single `readTwVariant` call per host
+ * while keeping the element eligible for `_$template` and avoiding `createSpreadHost`).
+ */
+export function emitVariantStaticClass(
+  source: MagicString,
+  attrs: readonly OpeningAttribute[],
+  attr: Attribute,
+  patch: CompiledAppearance,
+  isText: boolean,
+  helpers: EmitHelpers,
+): boolean {
+  const { variants } = patch
+  if (!variants || variants.styles.length === 0) return false
+  return emitSplitBranchStaticClass(
+    source,
+    attrs,
+    attr,
+    variants.styles.map(style => [style]),
+    isText,
+    true,
+    values => {
+      const last = values.length - 1
+      return `(() => {switch (${helpers.readVariant()}(${emitValue(variants.widths)},${variants.dark})){\n` +
+        values.map((v, branch) => `${branch === last ? "default" : `case ${branch}`}: return ${emitSerializedValue(v)};\n`).join("") + `}})()`
+    },
+  )
+}
+
+/**
+ * Split a conditional static Tailwind expression (`cond ? "a" : "b"` or `cond && "a"`, optionally wrapped
+ * in static `cn(...)` siblings) into static invariant props plus ONE conditional field expression,
+ * completely eliminating `_mergeTwHostProps` / `createTwHost` and enabling direct `bindSlot` lowering.
+ */
+export function emitConditionalStaticClass(
+  source: MagicString,
+  attrs: readonly OpeningAttribute[],
+  attr: Attribute,
+  testCode: string,
+  truePatches: readonly CompiledAppearance[],
+  falsePatches: readonly CompiledAppearance[],
+  isText: boolean,
+): boolean {
+  return emitSplitBranchStaticClass(
+    source,
+    attrs,
+    attr,
+    [truePatches, falsePatches],
+    isText,
+    false,
+    ([whenTrue, whenFalse]) => `((${testCode})?(${emitSerializedValue(whenTrue)}):(${emitSerializedValue(whenFalse)}))`,
+  )
 }

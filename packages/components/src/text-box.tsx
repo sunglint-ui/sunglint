@@ -59,9 +59,17 @@ export function drawTextFieldSurface(canvas: DrawCanvas, opts: DrawTextFieldSurf
     : padX
   opts.onOriginX?.(originX)
 
+  const firstLine = multiline ? Math.max(0, Math.floor((state.scrollY - padY) / lineHeight)) : 0
+  const lastLine = multiline ? Math.min(state.layout.lineCount - 1, Math.ceil((state.scrollY + height) / lineHeight)) : 0
+
   // 1. Selection highlights
   if (core.focused && state.selStart < state.selEnd) {
-    const boxes = state.layout.selection(state.selStart, state.selEnd)
+    // Rows outside the view are never read: wrapping them would move the rows on screen.
+    const boxes = multiline
+      ? state.layout.selection(
+        Math.max(state.selStart, state.layout.lineAt(firstLine).start), Math.min(state.selEnd, state.layout.lineAt(lastLine).end + 1),
+      )
+      : state.layout.selection(state.selStart, state.selEnd)
     const selColor = withAlpha(canvas.theme.colors.accent, 0.24)
     for (let i = 0; i < boxes.length; i++) {
       const b = boxes[i]
@@ -87,13 +95,8 @@ export function drawTextFieldSurface(canvas: DrawCanvas, opts: DrawTextFieldSurf
       })
     }
   } else if (multiline) {
-    const firstLine = Math.max(0, Math.floor((state.scrollY - padY) / lineHeight))
-    const lastLine = Math.min(
-      state.layout.lines.length - 1,
-      Math.ceil((state.scrollY + height) / lineHeight),
-    )
     for (let i = firstLine; i <= lastLine; i++) {
-      const row = state.layout.lines[i]
+      const row = state.layout.lineAt(i)
       if (row.text.length === 0) continue
       canvas.fillText(row.text, originX, textTop + i * lineHeight - state.scrollY, {
         font,

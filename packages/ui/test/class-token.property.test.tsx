@@ -25,6 +25,13 @@ import {
   type ClassValue,
 } from "../src"
 import { FineTree, type HostNode } from "../src/host"
+import {
+  composeClassValues, mergeTwHostProps, preFoldStaticClassToken,
+  TW_BOX_EXTRA, TW_BOX_GAP, TW_BOX_HEIGHT, TW_BOX_PAD_ALL, TW_BOX_PAD_B, TW_BOX_PAD_L, TW_BOX_PAD_R, TW_BOX_PAD_T,
+  TW_BOX_STYLE, TW_BOX_WIDTH, TW_STYLE_BORDER_COLOR, TW_STYLE_BORDER_WIDTH, TW_STYLE_EXTRA, TW_STYLE_FILL,
+  TW_STYLE_RADIUS, twBox, twStyle, twTok, unpackClassValue,
+} from "../src/runtime/class-token"
+import { createTwHost } from "../src/runtime/host-props"
 
 /** Deterministic PRNG (Mulberry32). */
 function rng(seed: number) {
@@ -330,6 +337,123 @@ describe("Property tests: universal CompiledClassToken parity across all 18 @sun
         expect(t.layoutProps.color).toBe("success")
         expect(t.layoutProps.font).toBe(text.font)
       }
+    }
+  })
+
+  test("Property 4 (Structured TwClassToken/TwBox/TwStyle equivalence): scalar fast fold, pre-fold, mixed extra/paintEffect/plain tokens, and createTwHost key removal match plain-object semantics", () => {
+    const next = rng(0xc1a55004)
+    const fills = ["accent", "s1", "s2", "surface", "danger"] as const
+    const colors = ["border", "accent", "text"] as const
+    const pads = [0, 4, 8, 12, 16] as const
+
+    for (let trial = 0; trial < 80; trial++) {
+      const len = 1 + Math.floor(next() * 7)
+      const structuredParts: ClassValue[] = []
+      const plainParts: ClassValue[] = []
+
+      for (let i = 0; i < len; i++) {
+        const mode = Math.floor(next() * 5)
+        if (mode === 0) {
+          // Pure hot TwBox (style + scalar padding + gap/width/height)
+          const fill = next() < 0.6 ? fills[Math.floor(next() * fills.length)] : undefined
+          const radius = next() < 0.5 ? Math.floor(next() * 12) : undefined
+          const bw = next() < 0.5 ? 1 + Math.floor(next() * 3) : undefined
+          const bc = next() < 0.5 ? colors[Math.floor(next() * colors.length)] : undefined
+          let sMask = 0
+          const plainStyle: Record<string, unknown> = {}
+          if (fill !== undefined) { sMask |= TW_STYLE_FILL; plainStyle.fill = fill }
+          if (radius !== undefined) { sMask |= TW_STYLE_RADIUS; plainStyle.radius = radius }
+          if (bw !== undefined || bc !== undefined) {
+            const b: Record<string, unknown> = {}
+            if (bw !== undefined) { sMask |= TW_STYLE_BORDER_WIDTH; b.width = bw }
+            if (bc !== undefined) { sMask |= TW_STYLE_BORDER_COLOR; b.color = bc }
+            plainStyle.border = b
+          }
+          let bMask = 0
+          const plainBox: Record<string, unknown> = {}
+          const st = sMask !== 0 ? twStyle(sMask, fill, radius, bw, bc) : null
+          if (st) { bMask |= TW_BOX_STYLE; plainBox.style = plainStyle }
+          const pAll = next() < 0.5 ? pads[Math.floor(next() * pads.length)] : undefined
+          if (pAll !== undefined) { bMask |= TW_BOX_PAD_ALL; plainBox.padding = pAll }
+          const gap = next() < 0.4 ? pads[Math.floor(next() * pads.length)] : undefined
+          if (gap !== undefined) { bMask |= TW_BOX_GAP; plainBox.gap = gap }
+          const w = next() < 0.4 ? 40 + Math.floor(next() * 80) : undefined
+          if (w !== undefined) { bMask |= TW_BOX_WIDTH; plainBox.width = w }
+          const h = next() < 0.4 ? 20 + Math.floor(next() * 60) : undefined
+          if (h !== undefined) { bMask |= TW_BOX_HEIGHT; plainBox.height = h }
+          structuredParts.push(twTok(bMask !== 0 ? twBox(bMask, st, pAll ?? 0, 0, 0, 0, gap, w, h) : undefined))
+          plainParts.push({ __sunglintTw: true, box: bMask !== 0 ? plainBox : undefined } as ClassValue)
+        } else if (mode === 1) {
+          // Edge padding TwBox (partial or full edges)
+          let bMask = 0
+          const pe: Record<string, number> = {}
+          const t = next() < 0.5 ? pads[Math.floor(next() * pads.length)] : undefined
+          const r = next() < 0.5 ? pads[Math.floor(next() * pads.length)] : undefined
+          const b = next() < 0.5 ? pads[Math.floor(next() * pads.length)] : undefined
+          const l = next() < 0.5 ? pads[Math.floor(next() * pads.length)] : undefined
+          if (t !== undefined) { bMask |= TW_BOX_PAD_T; pe.top = t }
+          if (r !== undefined) { bMask |= TW_BOX_PAD_R; pe.right = r }
+          if (b !== undefined) { bMask |= TW_BOX_PAD_B; pe.bottom = b }
+          if (l !== undefined) { bMask |= TW_BOX_PAD_L; pe.left = l }
+          if (bMask === 0) { bMask = TW_BOX_PAD_L | TW_BOX_PAD_R; pe.right = 12; pe.left = 12 }
+          structuredParts.push(twTok(twBox(bMask, null, pe.top ?? 0, pe.right ?? 0, pe.bottom ?? 0, pe.left ?? 0)))
+          plainParts.push({ __sunglintTw: true, box: { padding: pe } } as ClassValue)
+        } else if (mode === 2) {
+          // Mixed TwBox + extra (hover / paintEffect / opacity)
+          const usePaintEffect = next() < 0.5
+          const sExtra: Record<string, unknown> = usePaintEffect
+            ? { paintEffect: { name: "glass", params: { blur: 4 } } }
+            : { hover: { fill: "s2" } }
+          const st = twStyle(TW_STYLE_RADIUS | TW_STYLE_EXTRA, undefined, 8, undefined, undefined, sExtra)
+          const bExtra = { opacity: 0.9, align: "center" }
+          structuredParts.push(twTok(twBox(TW_BOX_STYLE | TW_BOX_EXTRA, st, 0, 0, 0, 0, undefined, undefined, undefined, bExtra)))
+          plainParts.push({
+            __sunglintTw: true,
+            box: { style: { radius: 8, ...sExtra }, ...bExtra },
+          } as ClassValue)
+        } else if (mode === 3) {
+          // Text-only token (box === undefined)
+          structuredParts.push(twTok(undefined, { color: "text", __font: { size: 12 } }))
+          plainParts.push({ __sunglintTw: true, text: { color: "text", __font: { size: 12 } } } as ClassValue)
+        } else {
+          // Plain record token mixed in
+          const fill = fills[Math.floor(next() * fills.length)]
+          structuredParts.push({ __sunglintTw: true, box: { style: { fill }, grow: 1 } } as ClassValue)
+          plainParts.push({ __sunglintTw: true, box: { style: { fill }, grow: 1 } } as ClassValue)
+        }
+      }
+
+      const composedStructured = composeClassValues(structuredParts)
+      const composedPlain = composeClassValues(plainParts)
+      const expectedBox = unpackClassValue(composedPlain, false)
+      expect(unpackClassValue(composedStructured, false)).toEqual(expectedBox)
+      expect(unpackClassValue(preFoldStaticClassToken(composedStructured), false)).toEqual(expectedBox)
+      expect(mergeTwHostProps([composedStructured], false)).toEqual(expectedBox)
+      expect(mergeTwHostProps([composedStructured], false, true)).toEqual(expectedBox)
+    }
+
+    // Verify createTwHost matchedPrev key-removal optimization removes keys when switching to a smaller keyset
+    const [wide, setWide] = createSignal(true)
+    const wideTok = twTok(twBox(TW_BOX_STYLE | TW_BOX_GAP | TW_BOX_WIDTH, twStyle(TW_STYLE_FILL, "accent"), 0, 0, 0, 0, 8, 120))
+    const narrowTok = twTok(twBox(TW_BOX_STYLE, twStyle(TW_STYLE_FILL, "s1")))
+    const tree = new FineTree(() => {}, () => {})
+    try {
+      tree.mount(() => createTwHost("col", () => mergeTwHostProps([wide() ? wideTok : narrowTok], false)))
+      const node = tree.root.children[0]
+      const props = () => node.spec.props as Record<string, unknown>
+      expect(props().gap).toBe(8)
+      expect(props().width).toBe(120)
+      expect((props().style as { fill?: string }).fill).toBe("accent")
+      setWide(false)
+      expect(props().gap).toBeUndefined()
+      expect(props().width).toBeUndefined()
+      expect((props().style as { fill?: string }).fill).toBe("s1")
+      setWide(true)
+      expect(props().gap).toBe(8)
+      expect(props().width).toBe(120)
+      expect((props().style as { fill?: string }).fill).toBe("accent")
+    } finally {
+      tree.dispose()
     }
   })
 })

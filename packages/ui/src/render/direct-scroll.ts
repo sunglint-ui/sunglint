@@ -57,6 +57,8 @@ export interface DirectScrollEntry {
     disconnect(): void
   }
   descendantRequest?: ScrollRequest
+  lastVpW: number
+  lastVpH: number
   lastPublishedX: number
   lastPublishedY: number
   lastPublishedMaxX: number
@@ -325,11 +327,17 @@ export class DirectScrollCoordinator {
         node, bounces: false,
         bouncePolicy: new Observation(() => this.syncBouncePolicy(node)),
         offsetObservation: new Observation(() => this.markScrollDirty(node, true)),
+        lastVpW: NaN, lastVpH: NaN,
         lastPublishedX: NaN, lastPublishedY: NaN, lastPublishedMaxX: NaN, lastPublishedMaxY: NaN,
         lastPublishedVpW: NaN, lastPublishedVpH: NaN, lastPublishedContentW: NaN, lastPublishedContentH: NaN,
       }
       this.entries.set(node, entry)
     }
+
+    // Clear before internal signal writes (clamp, anchor="end", layoutViewport writeback) so they
+    // do not fire `offsetObservation` -> `this.wake()` and schedule a redundant extra frame;
+    // `entry.offsetObservation.run(...)` below re-subscribes immediately after resolution.
+    entry.offsetObservation.clear()
 
     if (entry.binding?.controller !== controller) {
       entry.binding?.disconnect()
@@ -351,10 +359,13 @@ export class DirectScrollCoordinator {
       const currentOffset = untracked(() => primaryPos.get())
       const currentOffsetX = secondaryPos ? untracked(() => secondaryPos.get()) : (horizontal ? currentOffset : 0)
 
-      let needViewportLayout = forceViewportLayout || isNew || !entry.window || this.dirtyViewports.has(node) || Boolean(pendingReq)
+      const boundsChanged = entry.lastVpW !== boundsWidth || entry.lastVpH !== boundsHeight
+      let needViewportLayout = forceViewportLayout || isNew || !entry.window || boundsChanged || this.dirtyViewports.has(node) || Boolean(pendingReq)
       if (!needViewportLayout && entry.window && boundsWidth > 0 && boundsHeight > 0) {
-        const curClampedX = entry.x ? clampScroll(horizontal ? currentOffset : currentOffsetX, entry.x.max) : 0
-        const curClampedY = entry.y ? clampScroll(currentOffset, entry.y.max) : 0
+        const curMaxX = Math.max(0, entry.window.extent.width - boundsWidth)
+        const curMaxY = Math.max(0, entry.window.extent.height - boundsHeight)
+        const curClampedX = axis !== "vertical" ? clampScroll(horizontal ? currentOffset : currentOffsetX, curMaxX) : 0
+        const curClampedY = axis !== "horizontal" ? clampScroll(currentOffset, curMaxY) : 0
         if (viewportWindowNeedsRefill(node, entry.window, boundsWidth, boundsHeight, curClampedX, curClampedY, vpImpl)) {
           vpImpl.invalidate(node); needViewportLayout = true
         }
@@ -390,6 +401,7 @@ export class DirectScrollCoordinator {
           clearAxisOverscroll(entry.x); clearAxisOverscroll(entry.y)
           this.bouncingNodes.delete(node); this.deferredRequests.delete(node)
           this.clearRequest(node.overlay, node, pendingReq)
+          entry.descendantRequest = undefined
         } else {
           entry.descendantRequest = pendingReq
         }
@@ -398,6 +410,8 @@ export class DirectScrollCoordinator {
           if (axis === "both" && entry.x && (vpResult!.writeHorizontalOffset || !offsetX)) setAxisOffset(entry.x, vpResult!.window.visible.x)
         })
         this.dirtyViewports.delete(node)
+      } else if (!pendingReq) {
+        entry.descendantRequest = undefined
       }
     } else {
       node.contentWidth = contentWidth; node.contentHeight = contentHeight
@@ -409,7 +423,8 @@ export class DirectScrollCoordinator {
       entry.y = axis !== "horizontal" ? syncStandardAxis(entry.y, offset, maxY, anchor === "end", seeded?.[1] ?? 0, allowFollowSnapY) : undefined
     }
 
-    this.syncBouncePolicy(node)
+    if (isNew) this.syncBouncePolicy(node)
+    entry.lastVpW = boundsWidth; entry.lastVpH = boundsHeight
     if (!entry.x) clearAxisOverscroll(prevX)
     if (!entry.y) clearAxisOverscroll(prevY)
     if (!entry.x?.overscrollSpring && !entry.y?.overscrollSpring) this.bouncingNodes.delete(node)

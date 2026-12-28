@@ -213,6 +213,8 @@ describe("docs-tree sidebar & llms autogeneration", () => {
         "docs/components/data-display/separator",
         "docs/components/data-display/skeleton",
         "docs/components/data-display/spinner",
+        "docs/components/data-display/diagram",
+        "docs/components/data-display/markdown",
       ],
     ])
   })

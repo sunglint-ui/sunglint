@@ -403,3 +403,19 @@ test("createRovingFocus heals activeId when active item unmounts or becomes disa
     screen.unmount()
   }
 })
+
+test("the methods of a focus handle work without the handle", () => {
+  const handle = createFocusHandle()
+  const { focus, blur } = handle
+  const copy = { ...handle }
+  expect(focus()).toBe(false)
+  const screen = render(() => <Rect width={20} height={20} focusRef={handle} accessibility={{ role: "button", label: "Target", onPress() {} }} />)
+  expect(focus()).toBe(true)
+  expect(handle.focused).toBe(true)
+  blur()
+  expect(handle.focused).toBe(false)
+  expect(copy.focus()).toBe(true)
+  expect(handle.focused).toBe(true)
+  screen.unmount()
+  expect(focus()).toBe(false)
+})

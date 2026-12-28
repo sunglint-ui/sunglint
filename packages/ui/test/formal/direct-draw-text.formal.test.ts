@@ -1,4 +1,4 @@
-import { recordText, type Marker } from "../glyph-fixture"
+import { mark, recordText, type Marker } from "../glyph-fixture"
 import { expect, test } from "bun:test"
 import { modelCheck } from "./model-checker"
 import { createScene, type FrameStats, type SceneInput } from "../../src/runtime/scene"
@@ -12,6 +12,8 @@ import { SceneFocus } from "../../src/input/focus"
 import { headlessText } from "../../../testing/src/text"
 import { createDefaultSharedSceneBackend } from "../../src/runtime/scene-wasm"
 import { NativeSceneCore } from "../../../native/src/platform/scene-core"
+import { Col, Paragraph, Rect, ScrollView, createScrollController, rawColor, signal } from "../../src/index"
+import { testDark, testLight } from "../themes"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Formal Model #38: DirectGlyphAndBatchEquivalence (Phase 9-4)
@@ -508,4 +510,142 @@ test("Mixed <Rect> + <Text> DirectDraw is bitwise-identical across WasmSceneCore
 
   // Native N-API and Web WASM DirectDraw are 100% bitwise-identical (including damage rect!)
   expect(nativeDirect).toEqual(wasmDirect)
+})
+
+test("syncDirectGlyphHost regression: themed/link paragraph cache hit, same-frame scroll dedup, offscreen subscription release, and reactive signal runs", () => {
+  const runMode = (mode: "wasm" | "native") => {
+    const presenter = new CapturePresenter()
+    const tree = new FineTree()
+    const backend = mode === "native" ? new NativeSceneCore() : createDefaultSharedSceneBackend()
+    tree.attachSharedBackend(backend)
+
+    const themeSig = signal(testDark)
+    const accentSig = signal<string>(rawColor("#ef4444ff"))
+    const scrollCtrl = createScrollController()
+    const emitted: { text: string; colors: string[] }[] = []
+    let nextTexId = 500
+
+    const lineTextures: LineTextures = {
+      ...recordText((text, _font, _color, lineHeight) => ({
+        id: nextTexId++, x: 0, width: Math.max(8, text.length * 7), height: lineHeight, uv: [0, 0, 1, 1], references: 1,
+      })),
+      emitParagraph(target, line, fragments, x) {
+        emitted.push({
+          text: fragments.map(f => f.text).join(""),
+          colors: fragments.map(f => f.color),
+        })
+        const tex: Marker = { id: nextTexId++, x: 0, width: Math.max(8, Math.round(line.width)), height: Math.max(12, Math.round(line.height)), uv: [0, 0, 1, 1], references: 1 }
+        mark(target, tex, x, line.y)
+      },
+      flush() {},
+      prune() {},
+      dispose() {},
+    }
+    const imageTextures: ImageTextures = { image() { throw new Error("unused") }, svg() { throw new Error("unused") }, flush() {}, prune() {}, dispose() {} }
+
+    let pending: ((now: number) => void) | undefined
+    let now = 0
+    const scene = createScene({
+      viewTree: tree,
+      presenter,
+      theme: themeSig,
+      text: headlessText,
+      lineTextures,
+      imageTextures,
+      viewport: () => ({ width: 320, height: 120, scale: 1 }),
+      requestFrame: cb => { pending = cb; return () => { if (pending === cb) pending = undefined } },
+      connectInput: (interaction): SceneInput => ({
+        focus: new SceneFocus({ isFocused: () => true, focus() {}, blur() {}, wrapTab: true }, interaction),
+        pointer: { reconcile() {}, dispose() {} },
+        viewHost() { throw new Error("unused") },
+        openLink() {},
+      }),
+      onError: err => { throw err },
+    })
+
+    const pumpAll = () => {
+      let guard = 0
+      while (pending && guard++ < 12) {
+        const cb = pending
+        pending = undefined
+        now += 16
+        cb(now)
+      }
+    }
+
+    try {
+      const topRuns = [{ text: "Top ", color: "mutedText" as const }, { text: "link", href: "https://sunglint.dev" }]
+      const sigRuns = [{ text: "Live ", color: accentSig as unknown as "text" }]
+      const botRuns = [{ text: "Bottom ", color: "mutedText" as const }, { text: "ref", href: "https://sunglint.dev/ref" }]
+
+      scene.update(() =>
+        ScrollView({
+          width: 320,
+          height: 120,
+          controller: scrollCtrl,
+          children: [
+            Col({
+              width: 320,
+              children: [
+                Paragraph({ width: 300, selectable: false, runs: topRuns }),
+                Paragraph({ width: 300, selectable: false, runs: sigRuns }),
+                Rect({ height: 220, style: { fill: rawColor("#111827ff") } }),
+                Paragraph({ width: 300, selectable: false, runs: botRuns }),
+              ],
+            }),
+          ],
+        }),
+      )
+
+      // 1) Initial mount: only top + sig are visible, emitted strictly ONCE each (no same-frame scroll duplicate)
+      pumpAll()
+      const initEmits = emitted.splice(0)
+
+      // 2) Small scroll keeping top + sig visible: themed/link top paragraph MUST hit glyph cache (0 emits!)
+      scrollCtrl.scrollToOffset({ y: 4 })
+      pumpAll()
+      const smallScrollEmits = emitted.splice(0)
+
+      // 3) Theme toggle (dark -> light): top re-emits with light theme colors; offscreen bottom emits 0 times
+      themeSig.set(testLight)
+      pumpAll()
+      const themeToggleEmits = emitted.splice(0)
+
+      // 4) Mutating signal run color immediately re-emits sigRuns with the new color
+      accentSig.set(rawColor("#22c55eff"))
+      pumpAll()
+      const sigColorEmits = emitted.splice(0)
+
+      // 5) Scroll down to reveal bottom paragraph: emits with light-theme colors (not stale dark!)
+      scrollCtrl.scrollToEnd()
+      pumpAll()
+      const revealBottomEmits = emitted.splice(0)
+
+      return { initEmits, smallScrollEmits, themeToggleEmits, sigColorEmits, revealBottomEmits }
+    } finally {
+      scene.dispose()
+      backend.dispose()
+    }
+  }
+
+  const wasmRes = runMode("wasm")
+  const nativeRes = runMode("native")
+
+  expect(wasmRes.initEmits.map(e => e.text)).toEqual(["Top link", "Live "])
+  // Small scroll: themed/link "Top link" hits cache (0 emits); only signal-colored "Live " may re-evaluate if needed
+  expect(wasmRes.smallScrollEmits.filter(e => e.text === "Top link")).toEqual([])
+  // Theme toggle: "Top link" re-emits with new light-theme colors; offscreen "Bottom ref" does NOT emit
+  expect(wasmRes.themeToggleEmits.some(e => e.text === "Top link")).toBe(true)
+  expect(wasmRes.themeToggleEmits.some(e => e.text === "Bottom ref")).toBe(false)
+  const darkTopColors = wasmRes.initEmits.find(e => e.text === "Top link")!.colors
+  const lightTopColors = wasmRes.themeToggleEmits.find(e => e.text === "Top link")!.colors
+  expect(lightTopColors).not.toEqual(darkTopColors)
+  // Signal run color update re-emits "Live " with #22c55eff
+  expect(wasmRes.sigColorEmits.map(e => e.text)).toEqual(["Live "])
+  expect(wasmRes.sigColorEmits[0].colors[0]).toBe(rawColor("#22c55eff"))
+  // Scrolling down reveals "Bottom ref" with current light-theme colors
+  expect(wasmRes.revealBottomEmits.map(e => e.text)).toEqual(["Bottom ref"])
+  expect(wasmRes.revealBottomEmits[0].colors).toEqual(lightTopColors)
+
+  expect(nativeRes).toEqual(wasmRes)
 })

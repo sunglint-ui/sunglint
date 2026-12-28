@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { describe, expect, test } from "bun:test"
 import { extractMarkdownHeadings, parseMarkdown } from "@sunglint/components"
 import { createStreamingMarkdownSession, splitStableMarkdownPrefix } from "../src/streaming-parser"
@@ -123,5 +125,60 @@ describe("streaming Markdown parser", () => {
     advSession.finish()
     const advMs = performance.now() - t1
     expect(advMs).toBeLessThan(1500)
+  })
+
+  test("never splits inside an open $$ display math block containing blank lines and matches parseMarkdown", () => {
+    const partial = [
+      "# Equations",
+      "",
+      "$$",
+      "a = b",
+      "",
+      "c = d",
+      "",
+    ].join("\n")
+
+    const split = splitStableMarkdownPrefix(partial)
+    expect(split.stable).toBe("# Equations\n\n")
+    expect(split.remainder.startsWith("$$\n")).toBe(true)
+
+    const closed = partial + "$$\n\nAfter ~~old~~ and $O(N)$ and $5 and $10.\n"
+    const split2 = splitStableMarkdownPrefix(closed)
+    expect(split2.stable).toContain("$$\n")
+    expect(split2.remainder).toBe("After ~~old~~ and $O(N)$ and $5 and $10.\n")
+
+    const session = createStreamingMarkdownSession()
+    for (let i = 0; i < closed.length; i += 19) {
+      session.push(closed.slice(i, i + 19), true)
+    }
+    session.finish()
+    const fastDoc = session.snapshot(false).document
+    const refDoc = parseMarkdown(closed)
+
+    expect(fastDoc.children.map(b => b.type)).toEqual(refDoc.children.map(b => b.type))
+    expect(fastDoc.children[1]).toMatchObject({ type: "math", value: "a = b\n\nc = d" })
+    const para = fastDoc.children[2]
+    expect(para.type).toBe("paragraph")
+    if (para.type === "paragraph") {
+      expect(para.children.some(n => n.type === "delete")).toBe(true)
+      expect(para.children.filter(n => n.type === "inlineMath").map(n => n.type === "inlineMath" ? n.value : "")).toEqual(["O(N)"])
+    }
+  })
+
+  test("worker module graph never value-imports UI barrels or @sunglint/ui", () => {
+    const srcDir = resolve(import.meta.dir, "../src")
+    const workerFiles = [
+      "markdown-parser.worker.ts",
+      "streaming-parser.ts",
+      "fast-markdown.ts",
+      "word-count.ts",
+    ]
+    const forbiddenValueImport =
+      /^\s*import\s+(?!type\b)(?:(?!\bfrom\b)[\s\S])*?\bfrom\s+["'](@sunglint\/ui(?:\/[^"']*)?|@sunglint\/components|@sunglint\/components\/markdown\/view)["']/gm
+    for (const file of workerFiles) {
+      const source = readFileSync(resolve(srcDir, file), "utf8")
+      const matches = [...source.matchAll(forbiddenValueImport)].map(m => m[0])
+      expect(matches, `${file} must not value-import UI modules inside the Web Worker`).toEqual([])
+    }
   })
 })

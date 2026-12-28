@@ -287,7 +287,12 @@ export type ClassValue =
   | false
   | null
   | undefined
-  | { readonly __sunglintTw: true }
+  | {
+      readonly __sunglintTw: true
+      readonly box?: object | (() => object) | undefined
+      readonly text?: object | (() => object) | undefined
+      readonly parts?: readonly ClassValue[] | undefined
+    }
   | readonly ClassValue[]
 
 /** SolidJS-style conditional class map (`{ "bg-accent border border-accent": active() }`). */
@@ -403,8 +408,27 @@ export interface RectProps extends ViewLayoutProps, InteractionProps {
   connect?: (host: ViewHost) => ViewConnection
 }
 
+export interface InlineBoxSize {
+  readonly width: number
+  /** Extent above and below the line's baseline. */
+  readonly ascent: number
+  readonly descent: number
+}
+
+/** A drawing that stands in a line of text like a word. The line grows to its height. */
+export interface InlineBox {
+  measure(context: Pick<DrawCanvas, "text" | "textRevision">): InlineBoxSize
+  /** Paint with the left edge at `x` and the text baseline at `baseline`, in the paragraph's coordinates. */
+  draw(canvas: DrawCanvas, x: number, baseline: number, color: PaintColor): void
+}
+
 export interface TextRun {
   readonly text: string
+  /**
+   * Draw this in place of the text, which is still what is copied and read out.
+   * A box wider than the paragraph shows the text instead. Keep the object: a new one lays the paragraph out again.
+   */
+  readonly box?: InlineBox
   /** Canvas font shorthand. Defaults to the paragraph font. */
   readonly font?: string
   readonly color?: PaintColor
@@ -495,9 +519,11 @@ export function textFromChildren(value: unknown): string {
 export function resolveTextInput(props: Record<string, unknown>): void {
   if (props.runs === undefined) {
     props.text = textFromChildren(props.text ?? props.children)
-    if ("runs" in props) delete props.runs
-  } else if ("text" in props) delete props.text
-  if ("children" in props) delete props.children
+    if (props.runs !== undefined || "runs" in props) props.runs = undefined
+  } else if (props.text !== undefined || "text" in props) {
+    props.text = undefined
+  }
+  if (props.children !== undefined || "children" in props) props.children = undefined
 }
 
 export interface SpacerProps extends Pick<ViewLayoutProps, "id" | "layoutRole" | "layoutData" | "anchorRef">, LayerChildProps, SizeConstraintProps {
@@ -823,7 +849,7 @@ function compactText(source: TextSource, props: TextSeed): string | undefined {
   if (typeof source !== "string") {
     if (source.length !== 1) return
     run = source[0]
-    if (run.font !== undefined || run.color !== undefined || run.href !== undefined) return
+    if (run.font !== undefined || run.color !== undefined || run.href !== undefined || run.box !== undefined) return
     source = run.text
   }
   if ((run?.underline ?? props.underline) || (run?.strikethrough ?? props.strikethrough)) return
@@ -837,7 +863,7 @@ export function projectText(declaration: TextDeclaration, source: TextSource, pr
   const text = compactText(source, props)
   if (text !== undefined) {
     props.text = text
-    if ("runs" in props) delete props.runs
+    if (props.runs !== undefined) props.runs = undefined
     if (previous?.kind === "text") {
       previous.textSource = source
       return previous
@@ -847,7 +873,7 @@ export function projectText(declaration: TextDeclaration, source: TextSource, pr
   if (previous?.kind !== "paragraph" || previous.textSource !== source) {
     props.runs = typeof source === "string" ? [{ text: source }] : source
   }
-  if ("text" in props) delete props.text
+  if (props.text !== undefined) props.text = undefined
   if (previous?.kind === "paragraph") {
     previous.textSource = source
     return previous

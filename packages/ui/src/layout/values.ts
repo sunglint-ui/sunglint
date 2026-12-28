@@ -59,10 +59,26 @@ interface Binding {
   value: number
 }
 
+interface LayoutValueSlots {
+  width: Binding | undefined
+  height: Binding | undefined
+  minWidth: Binding | undefined
+  maxWidth: Binding | undefined
+  minHeight: Binding | undefined
+  maxHeight: Binding | undefined
+  basis: Binding | undefined
+}
+
+function createLayoutValueSlots(): LayoutValueSlots {
+  return {
+    width: undefined, height: undefined, minWidth: undefined, maxWidth: undefined,
+    minHeight: undefined, maxHeight: undefined, basis: undefined,
+  }
+}
+
 /** Samples reactive layout inputs before layout and tracks only the bindings with work. */
 export class LayoutValues {
   readonly animations = new AnimationSampler()
-  private readonly bindings = new WeakMap<HostNode, Partial<Record<LayoutProperty, Binding>>>()
   private readonly dirty = new Set<Binding>()
   private readonly active = new Set<Binding>()
   private now = 0
@@ -73,8 +89,8 @@ export class LayoutValues {
   get activeAnimations(): number { return this.active.size }
 
   read(node: HostNode, key: LayoutProperty, source: Exclude<NumberSource, number>): number {
-    let slots = this.bindings.get(node)
-    if (!slots) this.bindings.set(node, slots = {})
+    let slots = node.layoutValueSlots as LayoutValueSlots | undefined
+    if (!slots) node.layoutValueSlots = slots = createLayoutValueSlots()
     const binding = slots[key]
     if (binding) return binding.value
     const next: Binding = {
@@ -100,17 +116,29 @@ export class LayoutValues {
     }
   }
 
+  private clearBinding(binding: Binding | undefined): void {
+    if (!binding) return
+    binding.observation.clear()
+    this.dirty.delete(binding)
+    this.active.delete(binding)
+  }
+
   remove(node: HostNode, key?: LayoutProperty): void {
-    const slots = this.bindings.get(node)
+    const slots = node.layoutValueSlots as LayoutValueSlots | undefined
     if (!slots) return
-    for (const binding of key ? [slots[key]] : Object.values(slots)) {
-      if (!binding) continue
-      binding.observation.clear()
-      this.dirty.delete(binding)
-      this.active.delete(binding)
+    if (key) {
+      this.clearBinding(slots[key])
+      slots[key] = undefined
+    } else {
+      this.clearBinding(slots.width)
+      this.clearBinding(slots.height)
+      this.clearBinding(slots.minWidth)
+      this.clearBinding(slots.maxWidth)
+      this.clearBinding(slots.minHeight)
+      this.clearBinding(slots.maxHeight)
+      this.clearBinding(slots.basis)
+      node.layoutValueSlots = undefined
     }
-    if (key) delete slots[key]
-    else this.bindings.delete(node)
   }
 
   private sample(binding: Binding): void {

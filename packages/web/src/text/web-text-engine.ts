@@ -44,6 +44,25 @@ function paragraphKeyPart(value: string): string {
   return value.length + ":" + value
 }
 
+/** Two fonts that every canvas accepts, to tell a rejected font from one that is already set. */
+const probeFont = "1px serif", otherProbeFont = "2px serif"
+
+function sameDocStyle(
+  d: FlatParagraphDoc,
+  revision: number,
+  locale: string,
+  font: string,
+  whiteSpace: string,
+  direction: string,
+  letterSpacingProp: unknown,
+  tabularNums: boolean,
+  textTransform: string,
+): boolean {
+  return d.revision === revision && d.locale === locale && d.font === font && d.whiteSpace === whiteSpace &&
+    d.direction === direction && d.letterSpacingProp === letterSpacingProp &&
+    d.tabularNums === tabularNums && d.textTransform === textTransform
+}
+
 /**
  * Host-aligned pure JS two-tier lazy-segmentation Web `TextLayoutEngine` (Axiom A3 / Track 1).
  *
@@ -62,9 +81,10 @@ export function createPureWebText(
 ): WebTextEngine {
   let context: CanvasMeasureContext | undefined
   let activeFont: string | undefined
-  let resolvedActiveFont = ""
+  let activeDirection: ResolvedDirection | undefined
   let activeRevision: number | undefined
-  const measurements = new MeasurementCache(contextFor, getLocale, batches)
+  const resolvedFontCache = new Map<string, string>()
+  const measurements = new MeasurementCache(contextFor, getLocale, batches, resolveFont)
   const lineCache = new TwoGenLineCache<GlyphMetrics>()
   const fastLineCache = new TwoGenLineCache<FastLineEntry>()
   const entries = new PreparedEntries<PreparedPlainTextEntry>()
@@ -83,6 +103,10 @@ export function createPureWebText(
     entry?: PreparedPlainTextEntry
   } | undefined
   let lastParagraph: { doc: FlatParagraphDoc; prefix: string } | undefined
+  let paraFastPrefix = ""
+  const para1Cache = new Map<string, FlatParagraphDoc>()
+  const para2Cache = new Map<string, Map<string, FlatParagraphDoc>>()
+  let para2Count = 0
 
   function contextFor(font: string, direction: ResolvedDirection): CanvasMeasureContext {
     if (!context) {
@@ -93,17 +117,38 @@ export function createPureWebText(
       context = canvasContext
     }
     if (activeFont !== font) {
-      context.font = font
-      resolvedActiveFont = context.font
-      activeFont = resolvedActiveFont === font ? font : undefined
+      if (resolvedFontCache.has(font)) {
+        context.font = font
+        activeFont = font
+      } else activeFont = admitFont(context, font) ? font : undefined
     }
-    if (context.direction !== direction) context.direction = direction
+    if (activeDirection !== direction) {
+      context.direction = direction
+      activeDirection = direction
+    }
     return context
   }
 
+  /** A canvas ignores a font that it cannot parse and keeps the last one, so such a font has no resolved name to cache. */
+  function admitFont(canvas: CanvasMeasureContext, font: string): boolean {
+    const before = canvas.font
+    canvas.font = font
+    if (canvas.font === before) {
+      canvas.font = before === probeFont ? otherProbeFont : probeFont
+      const probe = canvas.font
+      canvas.font = font
+      if (canvas.font === probe) {
+        canvas.font = before
+        return false
+      }
+    }
+    if (resolvedFontCache.size >= 256) resolvedFontCache.clear()
+    resolvedFontCache.set(font, canvas.font)
+    return true
+  }
+
   function resolveFont(font: string): string {
-    if (activeFont === font) return resolvedActiveFont
-    return contextFor(font, "ltr").font
+    return resolvedFontCache.get(font) ?? contextFor(font, "ltr").font
   }
 
   function syncRevision(revision: number): void {
@@ -208,7 +253,8 @@ export function createPureWebText(
   function clearCache(): void {
     cacheEpoch++
     activeFont = undefined
-    resolvedActiveFont = ""
+    activeDirection = undefined
+    resolvedFontCache.clear()
     activeRevision = undefined
     clusters.clear()
     measurements.clear()
@@ -221,6 +267,10 @@ export function createPureWebText(
     ellipsisWidthCache.clear()
     lastText = undefined
     lastParagraph = undefined
+    paraFastPrefix = ""
+    para1Cache.clear()
+    para2Cache.clear()
+    para2Count = 0
   }
 
   return {
@@ -230,7 +280,7 @@ export function createPureWebText(
     prefetchParagraphs: batches?.prefetch ? measurements.prefetch : undefined,
 
     prepareText(previous: TextCache | undefined, props: PlainTextProps, revision: number): TextCache {
-      syncRevision(revision)
+      if (activeRevision !== revision) syncRevision(revision)
       const font = props.font ?? props.style?.font ?? defaultFont
       requestFont?.(font, props.text)
       if (previous && previous.text === props.text && previous.font === font && previous.revision === revision) {
@@ -285,7 +335,7 @@ export function createPureWebText(
       props: ParagraphSpecProps,
       revision: number,
     ): ParagraphCache {
-      syncRevision(revision)
+      if (activeRevision !== revision) syncRevision(revision)
       const {
         runs,
         whiteSpace = "normal",
@@ -297,48 +347,82 @@ export function createPureWebText(
       const tabularNums = props.tabularNums === true
       const locale = getLocale?.() ?? ""
 
-      const sameStyle = (d: FlatParagraphDoc) =>
-        d.revision === revision && d.locale === locale && d.font === font && d.whiteSpace === whiteSpace &&
-        d.direction === direction && d.letterSpacingProp === letterSpacingProp &&
-        d.tabularNums === tabularNums && d.textTransform === textTransform
+      if (requestFont) for (let i = 0; i < runs.length; i++) requestFont(runs[i].font || font, runs[i].text)
 
-      if (requestFont) {
-        let baseSample = ""
-        for (let i = 0; i < runs.length; i++) {
-          const rf = runs[i].font
-          if (rf && rf !== font) requestFont(rf, runs[i].text)
-          else baseSample += runs[i].text
-        }
-        if (baseSample) requestFont(font, baseSample)
-      }
-
-      if (previous instanceof PureParagraphLayout && sameStyle(previous.doc) && equalRunMetrics(previous.runs, runs)) {
+      if (previous instanceof PureParagraphLayout &&
+          sameDocStyle(previous.doc, revision, locale, font, whiteSpace, direction, letterSpacingProp, tabularNums, textTransform) &&
+          equalRunMetrics(previous.runs, runs)) {
         return previous
       }
 
-      let keyLen = font.length + runs.length
-      for (let i = 0; i < runs.length && keyLen <= maxCachedTextLength; i++) {
+      const runCount = runs.length
+      let keyLen = font.length + runCount
+      let allBaseFont = true
+      for (let i = 0; i < runCount && keyLen <= maxCachedTextLength; i++) {
         const rf = runs[i].font
-        keyLen += runs[i].text.length + (rf && rf !== font ? rf.length : 0)
+        if (rf && rf !== font) { allBaseFont = false; keyLen += rf.length }
+        keyLen += runs[i].text.length
       }
 
       let cacheKey: string | undefined
       let prefix = ""
+      let doc: FlatParagraphDoc | undefined
+      let fastMode = 0
       if (keyLen <= maxCachedTextLength) {
         const last = lastParagraph
-        prefix = last && sameStyle(last.doc) ? last.prefix :
+        prefix = last && sameDocStyle(last.doc, revision, locale, font, whiteSpace, direction, letterSpacingProp, tabularNums, textTransform) ? last.prefix :
           `${revision}|${tabularNums ? 1 : 0}|${paragraphKeyPart(whiteSpace)}${paragraphKeyPart(locale)}${paragraphKeyPart(direction)}${paragraphKeyPart(textTransform)}${paragraphKeyPart(String(letterSpacingProp))}${paragraphKeyPart(font)}`
-        let key = prefix
-        for (let i = 0; i < runs.length; i++) {
-          const rf = runs[i].font === font ? undefined : runs[i].font
-          key += paragraphKeyPart(runs[i].text) + (rf === undefined ? "-" : paragraphKeyPart(rf))
+        if (allBaseFont && runCount === 2) {
+          fastMode = 2
+          if (paraFastPrefix !== prefix) {
+            paraFastPrefix = prefix
+            para1Cache.clear()
+            para2Cache.clear()
+            para2Count = 0
+          }
+          const t0 = runs[0].text, t1 = runs[1].text
+          doc = para2Cache.get(t0)?.get(t1)
+          if (!doc) {
+            cacheKey = `${prefix}${t0.length}:${t0}-${t1.length}:${t1}-`
+            doc = paragraphs.get(cacheKey)
+            if (doc) {
+              if (para2Count >= 512) { para2Cache.clear(); para2Count = 0 }
+              let inner = para2Cache.get(t0)
+              if (!inner) { inner = new Map(); para2Cache.set(t0, inner) }
+              inner.set(t1, doc)
+              para2Count++
+            }
+          }
+        } else if (allBaseFont && runCount === 1) {
+          fastMode = 1
+          if (paraFastPrefix !== prefix) {
+            paraFastPrefix = prefix
+            para1Cache.clear()
+            para2Cache.clear()
+            para2Count = 0
+          }
+          const t0 = runs[0].text
+          doc = para1Cache.get(t0)
+          if (!doc) {
+            cacheKey = `${prefix}${t0.length}:${t0}-`
+            doc = paragraphs.get(cacheKey)
+            if (doc) {
+              if (para1Cache.size >= 512) para1Cache.clear()
+              para1Cache.set(t0, doc)
+            }
+          }
+        } else {
+          let key = prefix
+          for (let i = 0; i < runCount; i++) {
+            const rf = runs[i].font === font ? undefined : runs[i].font
+            key += paragraphKeyPart(runs[i].text) + (rf === undefined ? "-" : paragraphKeyPart(rf))
+          }
+          cacheKey = key
+          doc = paragraphs.get(cacheKey)
         }
-        cacheKey = key
       }
 
-      let doc = cacheKey !== undefined ? paragraphs.get(cacheKey) : undefined
       if (!doc) {
-        const runCount = runs.length
         let source = ""
         if (runCount === 1) {
           source = runs[0].text
@@ -387,7 +471,8 @@ export function createPureWebText(
           runLetterSpacings[i] = resolveLetterSpacing(letterSpacingProp, rf)
         }
 
-        const prevDoc = previous instanceof PureParagraphLayout && sameStyle(previous.doc)
+        const prevDoc = previous instanceof PureParagraphLayout &&
+          sameDocStyle(previous.doc, revision, locale, font, whiteSpace, direction, letterSpacingProp, tabularNums, textTransform)
           ? previous.doc
           : undefined
 
@@ -414,10 +499,23 @@ export function createPureWebText(
           },
           prevDoc,
         )
-        if (cacheKey !== undefined) paragraphs.set(cacheKey, doc)
+        if (cacheKey !== undefined) {
+          paragraphs.set(cacheKey, doc)
+          if (fastMode === 2) {
+            if (para2Count >= 512) { para2Cache.clear(); para2Count = 0 }
+            const t0 = runs[0].text
+            let inner = para2Cache.get(t0)
+            if (!inner) { inner = new Map(); para2Cache.set(t0, inner) }
+            inner.set(runs[1].text, doc)
+            para2Count++
+          } else if (fastMode === 1) {
+            if (para1Cache.size >= 512) para1Cache.clear()
+            para1Cache.set(runs[0].text, doc)
+          }
+        }
       }
 
-      if (cacheKey !== undefined && lastParagraph?.prefix !== prefix) lastParagraph = { doc, prefix }
+      if (prefix !== "" && lastParagraph?.prefix !== prefix) lastParagraph = { doc, prefix }
       return new PureParagraphLayout(runs, doc, clusters.caretAdvances)
     },
 

@@ -2,6 +2,7 @@ import type { LayoutItemOrder } from "../layout/protocol"
 import { batch } from "../runtime/reactive"
 import type { HostNode } from "../runtime/tree-nodes"
 import type { Key } from "../runtime/views"
+import type { ParagraphCache } from "./layout"
 import type { ParagraphCaret, ParagraphSelection } from "./paragraph-selection"
 
 export interface DocumentBlock {
@@ -19,6 +20,7 @@ interface TextRange {
   readonly text: string
   readonly start: number
   readonly end: number
+  readonly boxes?: ParagraphCache["boxes"]
 }
 
 interface BlockRange extends TextRange {
@@ -40,8 +42,15 @@ function preservesText(span: TextRange, old: TextRange): boolean {
   return span.text === old.text || span.text.startsWith(old.text.slice(0, old.end))
 }
 
-function copiedText({ text, start, end }: TextRange): string {
-  return text.slice(start, end)
+/** A drawing is copied whole, even when the selection covers only a part of it. */
+function copiedText({ text, start, end, boxes }: TextRange): string {
+  let copied = ""
+  for (const box of boxes ?? []) {
+    if (box.end <= start || box.start >= end) continue
+    copied += text.slice(start, Math.max(start, box.start)) + box.text
+    start = box.end
+  }
+  return copied + text.slice(start, Math.max(start, end))
 }
 
 /** Store the selection in document order and give each paragraph its local range. */
@@ -165,7 +174,7 @@ export class DocumentSelection {
       if (start < extent.start || end > extent.end ||
           (block === first.block && !block.selection.isBoundary(start)) ||
           (block === last.block && !block.selection.isBoundary(end))) return
-      selected.push({ block, text: extent.text, start, end })
+      selected.push({ block, text: extent.text, start, end, boxes: extent.boxes })
     }
     return { anchor, head, forward, blocks: selected }
   }
@@ -178,12 +187,12 @@ export class DocumentSelection {
       for (const { block } of previous?.blocks ?? []) {
         if (!remaining.has(block.selection)) block.selection.clear()
       }
-      for (const { block, text, start, end } of range.blocks) {
+      for (const { block, text, start, end, boxes } of range.blocks) {
         const { item, ordinal, selection } = block
         if (item !== undefined) {
           let saved = this.visited.get(item)
           if (!saved) this.visited.set(item, saved = new Map())
-          saved.set(ordinal, { text, start, end })
+          saved.set(ordinal, { text, start, end, boxes })
         }
         const anchor = range.forward ? start : end
         const offset = range.forward ? end : start

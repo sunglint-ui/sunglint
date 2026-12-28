@@ -439,6 +439,7 @@ function createDiffScene(
   return {
     scene,
     get input() { return input },
+    get pending() { return clock.pending },
     get lastFrame() { return lastFrame },
     get lastStats() { return lastStats },
     openedLinks,
@@ -799,4 +800,163 @@ test("18/18 Benchmark Scene DirectDraw Gate: ALL 18 perf scenes run 100% on Rust
     }
   }
   expect(Object.keys(summary).length).toBe(18)
+})
+
+test("syncScrollNode regression: zero spurious wake on internal writeback, selective viewport layout, and reactive bounces toggle", () => {
+  const results = BACKENDS.map(mode => {
+    const app = createDiffScene(mode, 500, 460)
+    const [badgeW, setBadgeW] = createSignal(80)
+    const [listH, setListH] = createSignal(180)
+    const [items, setItems] = createSignal(Array.from({ length: 40 }, (_, i) => ({ id: `row-${i}`, h: 30 })))
+    const [row0Extra, setRow0Extra] = createSignal(0)
+    const [chatCount, setChatCount] = createSignal(10)
+    const [bounces, setBounces] = createSignal(true)
+    const listCtrl = createScrollController()
+    const chatCtrl = createScrollController()
+    let listContentHChanges = 0
+
+    try {
+      app.scene.update(() =>
+        Col({
+          width: 500,
+          height: 460,
+          children: [
+            Row({
+              height: 24,
+              children: [
+                Rect({ get width() { return badgeW() }, height: 20, style: { fill: rawColor("#3b82f6ff") } }),
+              ],
+            }),
+            LazyList({
+              width: 500,
+              get height() { return listH() },
+              grow: 0,
+              controller: listCtrl,
+              get bounces() { return bounces() },
+              get items() { return items() },
+              itemKey: item => item.id,
+              estimatedItemHeight: 30,
+              renderItem: item =>
+                Rect({
+                  get height() { return item.h + (item.id === "row-0" ? row0Extra() : 0) },
+                  style: { fill: rawColor("#1f2937ff") },
+                }),
+            }),
+            ScrollView({
+              width: 500,
+              height: 120,
+              anchor: "end",
+              controller: chatCtrl,
+              get bounces() { return bounces() },
+              children: () =>
+                Array.from({ length: chatCount() }, (_, i) =>
+                  Rect({ id: `chat-${i}`, height: 30, style: { fill: rawColor("#334155ff") } }),
+                ),
+            }),
+          ],
+        }),
+      )
+
+      app.settle()
+      const initListContentH = listCtrl.metrics.get().contentHeight
+      const initChatOffset = chatCtrl.metrics.get().offset
+      expect(initListContentH).toBe(40 * 30)
+      expect(initChatOffset).toBe(10 * 30 - 120)
+      expect(app.pending).toBe(false)
+
+      // 1) Programmatic LazyList scrollTo must settle without leaving a spurious wake frame
+      listCtrl.scrollToOffset({ y: 300 })
+      app.tick()
+      const pendingAfterListScrollTo = app.pending
+      const listOffsetAfterScrollTo = listCtrl.metrics.get().offset
+
+      // 2) Growing anchor="end" ScrollView snaps to new bottom in one frame without spurious wake
+      setChatCount(14)
+      app.tick()
+      const pendingAfterChatGrow = app.pending
+      const chatOffsetAfterGrow = chatCtrl.metrics.get().offset
+
+      // 3) Shrinking ScrollView clamps offset in one frame without spurious wake
+      setChatCount(8)
+      app.tick()
+      const pendingAfterChatShrink = app.pending
+      const chatOffsetAfterShrink = chatCtrl.metrics.get().offset
+
+      // 4) Unrelated sibling layout change must NOT snap anchor="end" ScrollView when max didn't change,
+      //    and must NOT disturb LazyList offset or schedule extra frames.
+      const nudgedOffset = chatCtrl.metrics.get().maxOffset - 0.5
+      chatCtrl.scrollToOffset({ y: nudgedOffset })
+      app.settle()
+      const beforeSiblingChatOffset = chatCtrl.metrics.get().offset
+      setBadgeW(140)
+      app.tick()
+      const afterSiblingChatOffset = chatCtrl.metrics.get().offset
+      const afterSiblingListOffset = listCtrl.metrics.get().offset
+      const pendingAfterSiblingLayout = app.pending
+
+      // 5) Legitimate LazyList invalidations still work: row child resize, LazyList viewport resize, items update
+      listCtrl.scrollToOffset({ y: 0 })
+      app.settle()
+      setRow0Extra(20)
+      app.tick()
+      const contentHAfterRowResize = listCtrl.metrics.get().contentHeight
+
+      setListH(240)
+      app.tick()
+      const vpHAfterListResize = listCtrl.metrics.get().viewportHeight
+
+      setItems(Array.from({ length: 50 }, (_, i) => ({ id: `row-${i}`, h: 30 })))
+      app.tick()
+      const contentHAfterItemsChange = listCtrl.metrics.get().contentHeight
+      if (contentHAfterItemsChange !== initListContentH) listContentHChanges++
+
+      // 6) Dynamic `bounces` toggle clears active overscroll via bouncePolicy Observation
+      listCtrl.scrollToOffset({ y: 0 })
+      app.settle()
+      app.input.scroll({ x: 250, y: 80 }, -120, undefined, { precise: true, phase: "changed" })
+      app.tick()
+      const overscrolledOffset = listCtrl.metrics.get().offset
+      setBounces(false)
+      app.settle()
+      const offsetAfterBouncesOff = listCtrl.metrics.get().offset
+
+      return {
+        pendingAfterListScrollTo,
+        listOffsetAfterScrollTo,
+        pendingAfterChatGrow,
+        chatOffsetAfterGrow,
+        pendingAfterChatShrink,
+        chatOffsetAfterShrink,
+        beforeSiblingChatOffset,
+        afterSiblingChatOffset,
+        afterSiblingListOffset,
+        pendingAfterSiblingLayout,
+        contentHAfterRowResize,
+        vpHAfterListResize,
+        contentHAfterItemsChange,
+        listContentHChanges,
+        overscrolledOffset,
+        offsetAfterBouncesOff,
+      }
+    } finally {
+      app.dispose()
+    }
+  })
+
+  const [wasmRes, nativeRes] = results
+  expect(wasmRes.pendingAfterListScrollTo).toBe(false)
+  expect(wasmRes.listOffsetAfterScrollTo).toBe(300)
+  expect(wasmRes.pendingAfterChatGrow).toBe(false)
+  expect(wasmRes.chatOffsetAfterGrow).toBe(14 * 30 - 120)
+  expect(wasmRes.pendingAfterChatShrink).toBe(false)
+  expect(wasmRes.chatOffsetAfterShrink).toBe(8 * 30 - 120)
+  expect(wasmRes.afterSiblingChatOffset).toBeCloseTo(wasmRes.beforeSiblingChatOffset, 4)
+  expect(wasmRes.afterSiblingListOffset).toBe(300)
+  expect(wasmRes.pendingAfterSiblingLayout).toBe(false)
+  expect(wasmRes.contentHAfterRowResize).toBe(40 * 30 + 20)
+  expect(wasmRes.vpHAfterListResize).toBe(240)
+  expect(wasmRes.contentHAfterItemsChange).toBe(50 * 30 + 20)
+  expect(wasmRes.overscrolledOffset).toBeLessThan(0)
+  expect(wasmRes.offsetAfterBouncesOff).toBe(0)
+  expect(nativeRes).toEqual(wasmRes)
 })

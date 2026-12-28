@@ -1,7 +1,7 @@
 import {
   EditorTextLayout,
   createSignal,
-  type Bounds, type KeyInputEvent, type PointerInputEvent, type Size,
+  type Bounds, type EditorTextEdit, type KeyInputEvent, type PointerInputEvent, type Size,
   type TextCaret, type TextInputCommand, type TextInputPreedit, type TextInputStreamConnection,
   type TextInputStreamTarget, type ViewHost,
 } from "@sunglint/ui"
@@ -123,6 +123,14 @@ export interface TextFieldRenderState {
   readonly scrollY: number
 }
 
+interface ScrollAnchor {
+  readonly offset: number
+  readonly within: number
+  /** The scroll offset and text this was read for. */
+  readonly y: number
+  readonly text: string
+}
+
 export class TextFieldCore {
   private readonly focusedSig = createSignal(false)
   private readonly anchorSig = createSignal(0)
@@ -141,6 +149,8 @@ export class TextFieldCore {
   private cachedWrapWidth?: number
   private cachedFont?: string
   private cachedLineHeight?: number
+  private scrollAnchor?: ScrollAnchor
+  private pendingEdit?: { readonly prevText: string; readonly nextText: string; readonly edit: EditorTextEdit }
   private lastSize: Size = { width: 0, height: 0 }
   private preferredX?: number
   private preferredLine?: number
@@ -158,6 +168,7 @@ export class TextFieldCore {
   get scrollX(): number { return this.scrollXSig[0]() }
   get scrollY(): number { return this.scrollYSig[0]() }
   get dragging(): boolean { return this.draggingSig[0]() }
+  get layout(): EditorTextLayout | undefined { return this.cachedLayout }
 
   get anchor(): number { return clampOffset(this.anchorSig[0](), this.opts.value().length) }
   get focus(): number { return clampOffset(this.focusSig[0](), this.opts.value().length) }
@@ -182,14 +193,19 @@ export class TextFieldCore {
   }
 
   /** Replace the full value and selection atomically while recording an undo snapshot. */
-  applyEdit(next: string, nextAnchor: number, nextFocus: number): void {
+  applyEdit(next: string, nextAnchor: number, nextFocus: number, editHint?: EditorTextEdit): void {
     if (this.opts.disabled() || this.opts.readOnly()) return
     const current = this.opts.value()
     const limit = this.opts.maxLength?.()
     const bounded = limit !== undefined && limit >= 0 && next.length > limit ? next.slice(0, limit) : next
     const anchor = clampOffset(nextAnchor, bounded.length)
     const focus = clampOffset(nextFocus, bounded.length)
-    if (bounded !== current) this.pushUndo()
+    if (bounded !== current) {
+      this.pushUndo()
+      if (editHint && !this.isMasked() && (!this.preedit || this.preedit.text.length === 0)) {
+        this.pendingEdit = { prevText: current, nextText: bounded, edit: editHint }
+      }
+    }
     this.anchorSig[1](anchor)
     this.focusSig[1](focus)
     this.preferredX = undefined
@@ -207,8 +223,8 @@ export class TextFieldCore {
 
   /** Where a visual row begins in the text. Wrapped lines take several rows. */
   rowStart(row: number): number {
-    const lines = this.cachedLayout?.lines
-    return lines?.length ? lines[clampOffset(row, lines.length - 1)].start : 0
+    const layout = this.cachedLayout
+    return layout && layout.lineCount > 0 ? layout.lineAt(clampOffset(row, layout.lineCount - 1)).start : 0
   }
 
   private isWrapped(): boolean {
@@ -222,32 +238,19 @@ export class TextFieldCore {
   private computeMaxLineWidth(layout: EditorTextLayout): number {
     if (this.cachedMaxLineWidthLayout === layout) return this.cachedMaxLineWidth
     let maxW = 0
-    const count = layout.lines.length
+    const count = layout.lineCount
     if (count <= 1000) {
       for (let i = 0; i < count; i++) {
         const w = layout.lineWidth(i)
         if (w > maxW) maxW = w
       }
     } else {
-      // Sample the top 4 longest lines by character length instead of measuring tens of thousands of lines.
-      let topIdx = [0, 0, 0, 0]
-      let topLen = [-1, -1, -1, -1]
-      for (let i = 0; i < count; i++) {
-        const len = layout.lines[i].text.length
-        if (len > topLen[3]) {
-          let pos = 3
-          while (pos > 0 && len > topLen[pos - 1]) {
-            topLen[pos] = topLen[pos - 1]
-            topIdx[pos] = topIdx[pos - 1]
-            pos--
-          }
-          topLen[pos] = len
-          topIdx[pos] = i
-        }
-      }
-      for (let k = 0; k < 4; k++) {
-        if (topLen[k] >= 0) {
-          const w = layout.lineWidth(topIdx[k])
+      // O(1) lookup of top 4 longest unwrapped lines via precomputed logical index.
+      const candidates = layout.longestParagraphLines
+      for (let k = 0; k < candidates.length; k++) {
+        const idx = candidates[k]
+        if (idx >= 0 && idx < count) {
+          const w = layout.lineWidth(idx)
           if (w > maxW) maxW = w
         }
       }
@@ -267,12 +270,82 @@ export class TextFieldCore {
   }
 
   setScrollY(nextY: number): void {
-    const maxY = this.maxScrollY()
-    const clamped = Math.max(0, Math.min(maxY, nextY))
-    if (clamped !== this.scrollY) {
-      this.scrollYSig[1](clamped)
-      this.conn?.reposition()
+    const layout = this.cachedLayout
+    if (!layout?.estimated) return this.moveTo(Math.max(0, Math.min(this.maxScrollY(), nextY)))
+    if (nextY <= 0) return this.moveTo(this.place(layout, 0, 0))
+    if (nextY >= this.maxScrollY()) return this.moveTo(this.place(layout, this.cachedDisplayText!.length, layout.height))
+    const top = this.topRow(layout)
+    const move = nextY - (layout.caret(top.offset).y + top.within)
+    // A short move counts from the text on screen, a long one lands on whichever row is there.
+    if (Math.abs(move) < this.innerHeight()) return this.moveTo(this.place(layout, top.offset, top.within + move))
+    const lh = this.opts.lineHeight()
+    const row = layout.lineAt(Math.floor(nextY / lh))
+    this.moveTo(this.place(layout, row.start, nextY % lh))
+  }
+
+  private moveTo(y: number): void {
+    if (y === this.scrollY) return
+    this.scrollYSig[1](y)
+    this.conn?.reposition()
+  }
+
+  private innerHeight(): number {
+    return Math.max(1, this.lastSize.height - this.opts.padY() * 2)
+  }
+
+  /** The row at the top of the view: the start of its text, and how far it is scrolled past. */
+  private topRow(layout: EditorTextLayout): ScrollAnchor {
+    const y = this.scrollY, known = this.scrollAnchor
+    if (known && known.y === y && known.text === this.cachedDisplayText) return known
+    const lh = this.opts.lineHeight()
+    const row = Math.max(0, Math.min(layout.lineCount - 1, Math.floor(y / lh)))
+    return { offset: layout.lineAt(row).start, within: y - row * lh, y, text: this.cachedDisplayText! }
+  }
+
+  /**
+   * Scroll offset that puts the top of the view `below` px under the top of the row holding `offset`, kept inside the
+   * text. A large file counts the rows it has not wrapped yet by an estimate, so the rows that become visible are
+   * wrapped here and the offset follows the text until no count changes. Each round wraps a block for the first time.
+   */
+  private place(layout: EditorTextLayout, offset: number, below: number): number {
+    const lh = this.opts.lineHeight(), innerH = this.innerHeight(), padY = this.opts.padY()
+    for (;;) {
+      const y = Math.max(0, Math.min(Math.max(0, layout.height - innerH), layout.caret(offset).y + below))
+      const read = layout.materializedBlocks
+      const last = Math.min(layout.lineCount - 1, Math.ceil((y + innerH + padY * 2) / lh))
+      for (let row = Math.max(0, Math.floor((y - padY) / lh)); row <= last; row++) layout.lineAt(row)
+      if (layout.materializedBlocks !== read) continue
+      // Keep the exact number for the same place, so that settling again never writes the signal.
+      const settled = Math.abs(y - this.scrollY) < 1e-3 ? this.scrollY : y
+      const row = Math.max(0, Math.min(layout.lineCount - 1, Math.floor(settled / lh)))
+      this.scrollAnchor = { offset: layout.lineAt(row).start, within: settled - row * lh, y: settled, text: this.cachedDisplayText! }
+      return settled
     }
+  }
+
+  /** Return the 1-based logical line currently at the top of the scroll viewport. */
+  topLogicalLine(): number {
+    const lh = Math.max(1, this.opts.lineHeight())
+    const visualIdx = Math.max(0, Math.floor(this.scrollY / lh))
+    const layout = this.cachedLayout
+    if (!layout || layout.lineCount === 0) return visualIdx + 1
+    const clamped = Math.min(visualIdx, layout.lineCount - 1)
+    return layout.paragraphAtOffset(layout.lineAt(clamped).start) + 1
+  }
+
+  /** Scroll vertically so that 1-based logical `line` aligns near the top of the viewport without stealing focus. */
+  scrollToLine(line: number): void {
+    const lh = Math.max(1, this.opts.lineHeight())
+    const targetIdx = Math.max(0, Math.floor(line) - 1)
+    const layout = this.cachedLayout
+    if (layout && layout.paragraphCount > 0) {
+      const clampedPara = Math.min(targetIdx, layout.paragraphCount - 1)
+      const offset = layout.paragraphStart(clampedPara)
+      if (layout.estimated) return this.moveTo(this.place(layout, offset, 0))
+      this.setScrollY(layout.caret(offset).line * lh)
+      return
+    }
+    this.setScrollY(targetIdx * lh)
   }
 
   scrollMetrics(): {
@@ -357,7 +430,14 @@ export class TextFieldCore {
       this.cachedFont !== font ||
       this.cachedLineHeight !== lineHeight
     ) {
-      layout = new EditorTextLayout(displayText, font, lineHeight, services, wrapWidth, layout)
+      const edit =
+        this.pendingEdit &&
+        this.pendingEdit.prevText === this.cachedDisplayText &&
+        this.pendingEdit.nextText === displayText
+          ? this.pendingEdit.edit
+          : undefined
+      this.pendingEdit = undefined
+      layout = new EditorTextLayout(displayText, font, lineHeight, services, wrapWidth, layout, edit)
       this.cachedLayout = layout
       this.cachedDisplayText = displayText
       this.cachedWrapWidth = wrapWidth
@@ -370,7 +450,7 @@ export class TextFieldCore {
     const caretOffset = pre && pre.text.length > 0
       ? preeditStart + clampOffset(pre.selectionEnd, pre.text.length)
       : this.focus
-    const caret = layout.caret(caretOffset, this.preferredLine)
+    let caret = layout.caret(caretOffset, this.preferredLine)
 
     // Keep scroll offsets valid on resize or content shrink
     let sx = this.scrollX
@@ -388,11 +468,21 @@ export class TextFieldCore {
       this.scrollXSig[1](0)
     }
     if (this.opts.multiline) {
-      const innerH = Math.max(1, height - this.opts.padY() * 2)
-      const maxY = Math.max(0, layout.height - innerH)
-      if (sy > maxY) {
-        sy = maxY
-        this.scrollYSig[1](sy)
+      if (layout.estimated) {
+        // Wrapping the rows on screen can move the caret, and wrapping the caret's block can move the rows.
+        for (let read = -1; read !== layout.materializedBlocks;) {
+          const top = this.topRow(layout)
+          sy = this.place(layout, top.offset, top.within)
+          if (sy !== this.scrollY) this.scrollYSig[1](sy)
+          read = layout.materializedBlocks
+          caret = layout.caret(caretOffset, this.preferredLine)
+        }
+      } else {
+        const maxY = Math.max(0, layout.height - this.innerHeight())
+        if (sy > maxY) {
+          sy = maxY
+          this.scrollYSig[1](sy)
+        }
       }
     }
 
@@ -440,14 +530,17 @@ export class TextFieldCore {
       if (sx !== state.scrollX) this.scrollXSig[1](Math.max(0, sx))
     }
     if (this.opts.multiline) {
-      const innerH = Math.max(1, this.lastSize.height - padY * 2)
+      const innerH = this.innerHeight()
       const lh = this.opts.lineHeight()
-      let sy = state.scrollY
-      if (state.caret.y < sy) sy = state.caret.y
-      else if (state.caret.y + lh > sy + innerH) sy = state.caret.y + lh - innerH
-      const maxY = Math.max(0, state.layout.height - innerH)
-      const clamped = Math.max(0, Math.min(maxY, sy))
-      if (clamped !== state.scrollY) this.scrollYSig[1](clamped)
+      const { layout, caret, scrollY } = state
+      let below: number | undefined
+      if (caret.y < scrollY) below = 0
+      else if (caret.y + lh > scrollY + innerH) below = lh - innerH
+      if (below !== undefined) {
+        const sy = layout.estimated ? this.place(layout, layout.lineAt(caret.line).start, below)
+          : Math.max(0, Math.min(Math.max(0, layout.height - innerH), caret.y + below))
+        if (sy !== scrollY) this.scrollYSig[1](sy)
+      }
     }
   }
 
@@ -484,6 +577,13 @@ export class TextFieldCore {
     const next = current.slice(0, start) + inserted + current.slice(end)
     if (next === current && start === end) return
     this.pushUndo()
+    if (!this.isMasked() && (!this.preedit || this.preedit.text.length === 0)) {
+      this.pendingEdit = {
+        prevText: current,
+        nextText: next,
+        edit: { start, removedLength: end - start, insertedLength: inserted.length, insertedText: inserted },
+      }
+    }
     const caret = start + inserted.length
     this.anchorSig[1](caret)
     this.focusSig[1](caret)
@@ -503,6 +603,13 @@ export class TextFieldCore {
     if (s >= e) return
     this.pushUndo()
     const next = current.slice(0, s) + current.slice(e)
+    if (!this.isMasked() && (!this.preedit || this.preedit.text.length === 0)) {
+      this.pendingEdit = {
+        prevText: current,
+        nextText: next,
+        edit: { start: s, removedLength: e - s, insertedLength: 0, insertedText: "" },
+      }
+    }
     this.anchorSig[1](s)
     this.focusSig[1](s)
     this.preferredX = undefined
@@ -718,9 +825,9 @@ export class TextFieldCore {
   private lineStartOffset(offset: number): number {
     if (!this.opts.multiline) return 0
     const layout = this.cachedLayout
-    if (layout) {
+    if (layout && layout.lineCount > 0) {
       const caret = layout.caret(offset, this.preferredLine)
-      return layout.lines[caret.line]?.start ?? 0
+      return layout.lineAt(caret.line).start
     }
     return this.opts.value().lastIndexOf("\n", Math.max(0, offset - 1)) + 1
   }
@@ -729,9 +836,9 @@ export class TextFieldCore {
     const val = this.opts.value()
     if (!this.opts.multiline) return val.length
     const layout = this.cachedLayout
-    if (layout) {
+    if (layout && layout.lineCount > 0) {
       const caret = layout.caret(offset, this.preferredLine)
-      return layout.lines[caret.line]?.end ?? val.length
+      return layout.lineAt(caret.line).end
     }
     const idx = val.indexOf("\n", offset)
     return idx < 0 ? val.length : idx
@@ -739,8 +846,14 @@ export class TextFieldCore {
 
   private moveVertical(deltaLines: -1 | 1, extendSelection: boolean): void {
     const layout = this.cachedLayout
-    if (!layout) return
-    const caret = layout.caret(this.focus, this.preferredLine)
+    if (!layout || layout.lineCount === 0) return
+    let caret = layout.caret(this.focus, this.preferredLine)
+    // The row above may belong to a block whose row count was an estimate until now.
+    for (let read = -1; layout.estimated && deltaLines < 0 && read !== layout.materializedBlocks;) {
+      read = layout.materializedBlocks
+      if (caret.line > 0) layout.lineAt(caret.line - 1)
+      caret = layout.caret(this.focus, this.preferredLine)
+    }
     const targetX = this.preferredX ?? caret.x
     const nextLine = caret.line + deltaLines
     let nextOffset: number
@@ -748,9 +861,9 @@ export class TextFieldCore {
     if (nextLine < 0) {
       nextOffset = 0
       nextPrefLine = 0
-    } else if (nextLine >= layout.lines.length) {
+    } else if (nextLine >= layout.lineCount) {
       nextOffset = this.opts.value().length
-      nextPrefLine = layout.lines.length - 1
+      nextPrefLine = layout.lineCount - 1
     } else {
       const hit = layout.hit({ x: targetX, y: nextLine * layout.lineHeight + layout.lineHeight * 0.5 })
       nextOffset = hit.offset
@@ -824,11 +937,11 @@ export class TextFieldCore {
       const before = this.scrollY
       const maxY = this.maxScrollY()
       if (maxY > 0.5) {
-        const next = Math.max(0, Math.min(maxY, before + deltaY))
-        if (next !== before) {
-          this.scrollYSig[1](next)
-          this.conn?.reposition()
-        }
+        const layout = this.cachedLayout!
+        if (layout.estimated) {
+          const top = this.topRow(layout)
+          this.moveTo(this.place(layout, top.offset, top.within + deltaY))
+        } else this.moveTo(Math.max(0, Math.min(maxY, before + deltaY)))
         consumed = true
       }
     }

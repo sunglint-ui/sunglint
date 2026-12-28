@@ -2,7 +2,7 @@ import type { TextRun, PaintColor } from "@sunglint/ui"
 
 export type CodeLanguage =
   | "text" | "typescript" | "tsx" | "javascript" | "jsx" | "json" | "bash" | "css"
-  | "markdown" | "wgsl" | "rust" | "python" | "html" | "diff"
+  | "markdown" | "wgsl" | "rust" | "python" | "html" | "diff" | "mermaid" | "latex"
 
 const languageAliases = new Map<string, CodeLanguage>([
   ["text", "text"], ["txt", "text"], ["plain", "text"],
@@ -19,6 +19,8 @@ const languageAliases = new Map<string, CodeLanguage>([
   ["py", "python"], ["python", "python"],
   ["html", "html"], ["htm", "html"], ["xml", "html"], ["svg", "html"],
   ["diff", "diff"], ["patch", "diff"],
+  ["mermaid", "mermaid"], ["mmd", "mermaid"],
+  ["latex", "latex"], ["tex", "latex"], ["math", "latex"],
 ])
 
 export function resolveCodeLanguage(language?: string): CodeLanguage {
@@ -118,9 +120,26 @@ const htmlPattern = [
 ].join("|")
 const mdInlinePattern = [
   "(?<code>\\x60+[^\\x60\\r\\n]+\\x60+)",
+  "(?<math>\\$\\$[^$\\r\\n]+\\$\\$|\\$(?!\\s)[^$\\r\\n]+(?<!\\s)\\$)",
   "(?<link>!?\\[[^\\]\\r\\n]*\\]\\([^)\\r\\n]*\\))",
+  "(?<strike>~~[^~\\r\\n]+~~)",
   "(?<bold>\\*\\*[^*\\r\\n]+\\*\\*|__[^_\\r\\n]+__)",
   "(?<italic>(?<!\\*)\\*(?!\\*)[^*\\r\\n]+\\*(?!\\*)|(?<!_)_(?!_)[^_\\r\\n]+_(?!_))",
+].join("|")
+const mermaidKeywords = new Set(
+  "flowchart graph subgraph end direction classDef class style linkStyle click TD TB BT LR RL".split(" "),
+)
+const mermaidPattern = [
+  "(?<comment>%%[^\\r\\n]*)",
+  "(?<string>\"(?:\\\\[\\s\\S]|[^\"\\\\\\r\\n])*\")",
+  "(?<edge><?(?:--|==|-\\.)+[-.=]*[>ox]?|~~~)",
+  "(?<word>[A-Za-z_][A-Za-z0-9_-]*)",
+].join("|")
+const latexPattern = [
+  "(?<comment>%[^\\r\\n]*)",
+  "(?<cmd>\\\\(?:[A-Za-z]+\\*?|[^A-Za-z\\s]))",
+  "(?<brace>[{}$^_&])",
+  "(?<number>\\d+(?:\\.\\d+)?)",
 ].join("|")
 
 interface RunBuilder {
@@ -146,9 +165,13 @@ function appendMarkdownInline(builder: RunBuilder, text: string, defaultColor?: 
   let cursor = 0
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     builder.append(text.slice(cursor, match.index), defaultColor)
-    const { code, link, bold, italic } = match.groups!
+    const { code, math, link, strike, bold, italic } = match.groups!
     if (code) {
       builder.append(code, "codeString")
+    } else if (math) {
+      builder.append(math, "codeNumber")
+    } else if (strike) {
+      builder.append(strike, "codeComment")
     } else if (link) {
       const split = link.indexOf("](")
       if (split >= 0) {
@@ -310,6 +333,42 @@ export function codeRuns(source: string, language: CodeLanguage): readonly TextR
   if (language === "diff") return tokenizeDiff(source)
 
   const builder = createRunBuilder()
+
+  if (language === "mermaid") {
+    const tokens = new RegExp(mermaidPattern, "gu")
+    let cursor = 0
+    for (let token = tokens.exec(source); token; token = tokens.exec(source)) {
+      const { comment, string, edge, word } = token.groups!
+      builder.append(source.slice(cursor, token.index))
+      let color: PaintColor | undefined
+      if (comment) color = "codeComment"
+      else if (string) color = "codeString"
+      else if (edge) color = "codeNumber"
+      else if (word && mermaidKeywords.has(word)) color = "codeKeyword"
+      builder.append(token[0], color)
+      cursor = token.index + token[0].length
+    }
+    builder.append(source.slice(cursor))
+    return builder.runs
+  }
+
+  if (language === "latex") {
+    const tokens = new RegExp(latexPattern, "gu")
+    let cursor = 0
+    for (let token = tokens.exec(source); token; token = tokens.exec(source)) {
+      const { comment, cmd, brace, number } = token.groups!
+      builder.append(source.slice(cursor, token.index))
+      let color: PaintColor | undefined
+      if (comment) color = "codeComment"
+      else if (cmd) color = "codeKeyword"
+      else if (brace) color = "codeTag"
+      else if (number) color = "codeNumber"
+      builder.append(token[0], color)
+      cursor = token.index + token[0].length
+    }
+    builder.append(source.slice(cursor))
+    return builder.runs
+  }
 
   if (language === "bash") {
     const tokens = new RegExp(bashPattern, "gu")

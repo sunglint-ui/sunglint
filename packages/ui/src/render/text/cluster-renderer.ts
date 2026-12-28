@@ -7,6 +7,7 @@ import type { GlyphMetrics } from "../../text/metrics"
 import type { ClusterLayout, ScalarWordPlan } from "../../text/cluster-layout"
 import type { TextDirection } from "../../text/bidi"
 import { GlyphRenderer } from "./glyph-renderer"
+import { PackedLines, type LineFragment } from "./packed-lines"
 
 /** A host with an opaque shaper exposes ink in baseline-relative physical pixels. */
 export interface ClusterPaint {
@@ -47,6 +48,7 @@ interface ResolvedWordCells {
 export class ClusterRenderer extends GlyphRenderer {
   private readonly ink = new Map<string, InkCell[]>()
   private readonly wordCells = new Map<string, WeakMap<ScalarWordPlan, ResolvedWordCells>>()
+  private readonly packed = new PackedLines()
   private lastWordPrefix = ""
   private lastWordMap?: WeakMap<ScalarWordPlan, ResolvedWordCells>
   private cells = 0
@@ -176,14 +178,7 @@ export class ClusterRenderer extends GlyphRenderer {
       const descent = m.fontBoundingBoxDescent ?? m.actualBoundingBoxDescent
       baseline = (height + ascent - descent) / 2
     }
-    target.beginLine()
-    try {
-      this.draw(target, text, font, color, x, y + baseline, scale, revision, "auto", box)
-      target.commitLine()
-    } catch (error) {
-      target.abortLine()
-      throw error
-    }
+    this.emitLine(target, [{ text, font, x: 0, color, direction: "auto", fragment: box }], x, y + baseline, scale, revision)
   }
 
   emitParagraph(
@@ -191,16 +186,24 @@ export class ClusterRenderer extends GlyphRenderer {
     scale: number, revision: number,
   ): void {
     this.source.layout.useRevision(revision)
+    this.emitLine(target, fragments, x, line.y + line.baseline, scale, revision)
+  }
+
+  private emitLine(
+    target: PackedGlyphBuffer, fragments: readonly (LineFragment & { readonly fragment?: TextLine | ParagraphFragment })[],
+    x: number, baseline: number, scale: number, revision: number,
+  ): void {
+    const key = this.packed.key(fragments, x, baseline, scale, revision)
+    if (key !== undefined && this.packed.append(target, key)) return
     target.beginLine()
     try {
-      for (const f of fragments) {
-        this.draw(target, f.text, f.font, f.color, x + f.x, line.y + line.baseline, scale, revision, f.direction, f.fragment)
-      }
+      for (const f of fragments) this.draw(target, f.text, f.font, f.color, x + f.x, baseline, scale, revision, f.direction, f.fragment)
       target.commitLine()
     } catch (error) {
       target.abortLine()
       throw error
     }
+    if (key !== undefined) this.packed.admit(target, key)
   }
 
   prune(limit = 4096): void {
@@ -219,6 +222,7 @@ export class ClusterRenderer extends GlyphRenderer {
       if (this.cells <= limit && this.pixels <= budget) break
     }
     if (removed) {
+      this.packed.clear()
       this.wordCells.clear()
       this.lastWordPrefix = ""
       this.lastWordMap = undefined
@@ -228,6 +232,7 @@ export class ClusterRenderer extends GlyphRenderer {
   clearTextures(): void {
     for (const cells of this.ink.values()) for (const cell of cells) cell.region.release()
     this.ink.clear()
+    this.packed.clear()
     this.wordCells.clear()
     this.lastWordPrefix = ""
     this.lastWordMap = undefined

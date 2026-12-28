@@ -1,6 +1,6 @@
 import type { MarkdownDocument } from "@sunglint/components/markdown/parser"
 import type { MarkdownHeading } from "@sunglint/components/markdown/view"
-import { parseMarkdownFast } from "./fast-markdown"
+import { parseMarkdownFast, parseMarkdownIncremental } from "./fast-markdown"
 import {
   countLines,
   createStreamingMarkdownSession,
@@ -84,9 +84,17 @@ const FIRST_PREVIEW_TARGET_BYTES = 20 * 1024
 const CHUNK_EMIT_INTERVAL_MS = 140
 const CHUNK_EMIT_MIN_BLOCKS = 2500
 
+let lastParsedSource: string | undefined
+let lastParsedDoc: MarkdownDocument | undefined
+
 function buildParsedPayload(source: string): ParsedPayload {
   const started = performance.now()
-  const document = parseMarkdownFast(source)
+  const document =
+    lastParsedDoc && lastParsedSource !== undefined && Math.abs(source.length - lastParsedSource.length) <= 4096
+      ? parseMarkdownIncremental(lastParsedDoc, lastParsedSource, source)
+      : parseMarkdownFast(source)
+  lastParsedSource = source
+  lastParsedDoc = document
   const parseMs = performance.now() - started
   return {
     document,

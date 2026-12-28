@@ -822,4 +822,243 @@ describe("Compiler Invariants", () => {
     const ok = compileLiveTsx(allowed, { sandbox: "strict", allowBareJsx: false })
     expect(ok.ok).toBe(true)
   })
+
+  test("Invariant 8 (Direct component calls): props keep splitProps/mergeProps/mountHost/in and reassigned let, generated names stay apart, and a throw restores tracking", () => {
+    const source = `
+      import { Col, Rect, Row, Text, createRenderEffect, createSignal, mergeProps, splitProps } from "@sunglint/ui"
+
+      const _u0 = 11
+
+      function HostForwarder(props: { label: string; width: number; height: number; as: typeof Rect }) {
+        const [own, rest] = splitProps(props, ["label", "as"])
+        const merged = mergeProps({ width: 1 }, rest)
+        const hasWidth = "width" in props && "width" in rest && "width" in merged
+        const Tag = own.as
+        return (
+          <Col>
+            <Text text={\`\${own.label}:\${hasWidth ? "yes" : "no"}\`} />
+            <Tag {...merged} />
+          </Col>
+        )
+      }
+
+      function ThrowingChild(props: { fail: boolean; value: number }) {
+        if (props.fail) throw new Error("boom")
+        return <Text text={String(props.value)} />
+      }
+
+      export default function App(p: { connect: (c: any) => void }) {
+        const [w, setW] = createSignal(40)
+        const [h, setH] = createSignal(12)
+        const [label, setLabel] = createSignal("init")
+        const [tick, setTick] = createSignal(0)
+        let mutableVal = 1
+        let effectRuns = 0
+        let lastTracked = -1
+        p.connect({
+          setW,
+          setH,
+          setLabel,
+          setTick,
+          bumpMutable: () => { mutableVal += 10 },
+          getEffectRuns: () => effectRuns,
+          getLastTracked: () => lastTracked,
+        })
+
+        createRenderEffect(() => {
+          effectRuns++
+          try {
+            // Throwing inside a direct untracked component call MUST restore the outer effect's activeObserver!
+            void (<ThrowingChild fail={true} value={w()} />)
+          } catch {}
+          // This read MUST still be tracked by the outer createEffect!
+          lastTracked = tick() + _u0
+        })
+
+        const A = <HostForwarder label={\`\${label()}-\${mutableVal}\`} width={w()} height={h()} as={Rect} />
+        const B = <HostForwarder label={\`\${label()}-\${mutableVal + 1}\`} width={w() + 5} height={h() + 2} as={Rect} />
+        return <Row>{A}{B}</Row>
+      }
+    `
+    const rawCompiled = compileSolidTsx(source, "aot-invariants.tsx")!.code
+    expect(rawCompiled).not.toContain("_$createComponent(")
+    expect(rawCompiled).toContain("_$enterUntracked()")
+    expect(rawCompiled).toContain("_$exitUntracked(")
+
+    let ctrl!: {
+      setW: ui.Setter<number>
+      setH: ui.Setter<number>
+      setLabel: ui.Setter<string>
+      setTick: ui.Setter<number>
+      bumpMutable: () => void
+      getEffectRuns: () => number
+      getLastTracked: () => number
+    }
+    const { tree } = mountLive(source, { connect(c: typeof ctrl) { ctrl = c } })
+    try {
+      const readPair = () => {
+        const row = tree.root.layoutChildren[0]
+        return row.layoutChildren.map(col => ({
+          text: snapshotNode(col.layoutChildren[0]).props.text,
+          rect: snapshotNode(col.layoutChildren[1]).props,
+        }))
+      }
+      expect(readPair()).toEqual([
+        { text: "init-1:yes", rect: { width: 40, height: 12 } },
+        { text: "init-2:yes", rect: { width: 45, height: 14 } },
+      ])
+      // Outer createEffect must still be subscribed to `tick` after the caught throw inside <ThrowingChild>.
+      expect(ctrl.getEffectRuns()).toBe(1)
+      expect(ctrl.getLastTracked()).toBe(11)
+      ctrl.setTick(5)
+      expect(ctrl.getEffectRuns()).toBe(2)
+      expect(ctrl.getLastTracked()).toBe(16)
+
+      // Live updates through splitProps + mergeProps + mountHost + reassigned `let` capture.
+      ctrl.bumpMutable()
+      ctrl.setW(80)
+      ctrl.setH(20)
+      ctrl.setLabel("next")
+      expect(readPair()).toEqual([
+        { text: "next-11:yes", rect: { width: 80, height: 20 } },
+        { text: "next-12:yes", rect: { width: 85, height: 22 } },
+      ])
+      // Changing w() inside ThrowingChild was untracked, so outer effect must NOT re-run for w()!
+      expect(ctrl.getEffectRuns()).toBe(2)
+    } finally {
+      tree.dispose()
+    }
+  })
+
+  test("Invariant 9 (createTwHost Seed Isolation): updating dynamic Tailwind props never aliases or wipes disjoint bindProp keys", async () => {
+    const twCompiler = await getDefaultTailwindCompiler()
+    const source = `
+      import { Col, Row, createSignal } from "@sunglint/ui"
+
+      export default function App(p: { connect: (c: any) => void }) {
+        const [pad, setPad] = createSignal(4)
+        const [active, setActive] = createSignal(false)
+        const [role, setRole] = createSignal("legend-top")
+        const [id, setId] = createSignal("node-a")
+        p.connect({ setPad, setActive, setRole, setId })
+        return <Col>
+          {/* No staticProps: seed must still be isolated from createTwHost previous snapshot */}
+          <Row
+            layoutRole={role()}
+            id={id()}
+            wrap
+            padding={{ left: pad(), right: pad() }}
+            class={active() ? "gap-3 bg-accent" : "gap-1 bg-s1"}
+          />
+          {/* With staticProps + disjoint bindProp */}
+          <Row
+            layoutRole="header"
+            id={id()}
+            padding={{ left: pad(), right: 0 }}
+            class={active() ? "gap-2 bg-accent" : ""}
+          />
+        </Col>
+      }
+    `
+    const twCode = transformTailwindTsx(source, { compiler: twCompiler, filename: "tw-host-seed-isolation.tsx" }) ?? source
+    const rawCompiled = compileSolidTsx(twCode, "tw-host-seed-isolation.tsx")!.code
+    expect(rawCompiled).toContain("_$createTwHost(")
+    expect(rawCompiled).not.toContain("_$createSpreadHost(")
+
+    const compiled = compileLiveTsx(source, {
+      preTransform: (src, file) => transformTailwindTsx(src, { compiler: twCompiler, filename: file }),
+      allowedImports: ["@sunglint/ui"],
+      sandbox: "strict",
+    })
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) throw new Error(compiled.diagnostics.map(d => d.message).join("\n"))
+    const evaluated = compiled.evaluate(resolver)
+    expect(evaluated.ok).toBe(true)
+    if (!evaluated.ok) throw new Error(evaluated.diagnostic.message)
+
+    let ctrl!: {
+      setPad: ui.Setter<number>
+      setActive: ui.Setter<boolean>
+      setRole: ui.Setter<string>
+      setId: ui.Setter<string>
+    }
+    const tree = new FineTree()
+    try {
+      tree.mount(() => createComponent(evaluated.component as (p: Record<string, unknown>) => ui.Child, {
+        connect(c: typeof ctrl) { ctrl = c },
+      }))
+      const readRows = () => tree.root.layoutChildren[0].layoutChildren.map(n => snapshotNode(n).props)
+      const check = (pad: number, active: boolean, role: string, id: string) => {
+        const [a, b] = readRows()
+        expect(a.layoutRole).toBe(role)
+        expect(a.id).toBe(id)
+        expect(a.wrap).toBe(true)
+        expect(a.padding).toEqual({ left: pad, right: pad })
+        expect(a.gap).toBe(active ? 12 : 4)
+        expect(b.layoutRole).toBe("header")
+        expect(b.id).toBe(id)
+        expect(b.padding).toEqual({ left: pad, right: 0 })
+        expect(b.gap).toBe(active ? 8 : undefined)
+      }
+
+      check(4, false, "legend-top", "node-a")
+      // Deterministically fuzz 24 interleaved updates across Tailwind inputs and disjoint bound props.
+      let rng = 0x517cc1b7
+      const nextInt = (max: number) => {
+        rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0
+        return rng % max
+      }
+      let pad = 4, active = false, role = "legend-top", id = "node-a"
+      const roles = ["legend-top", "legend-bottom", "x-axis-bottom"]
+      for (let step = 0; step < 24; step++) {
+        const op = nextInt(4)
+        if (op === 0) { pad = nextInt(48); ctrl.setPad(pad) }
+        else if (op === 1) { active = !active; ctrl.setActive(active) }
+        else if (op === 2) { role = roles[nextInt(roles.length)]; ctrl.setRole(role) }
+        else { id = `node-${step}`; ctrl.setId(id) }
+        check(pad, active, role, id)
+      }
+    } finally {
+      tree.dispose()
+    }
+  })
+
+  test("Invariant 10 (Plain props): a component can enumerate, copy and destructure its props, and reads stay lazy", () => {
+    const source = `
+      import { Text, createSignal } from "@sunglint/ui"
+      function Probe(props: any) {
+        props.sink("lazy", props.log.length)
+        const { label, ...rest } = props
+        props.sink("keys", Object.keys(props))
+        props.sink("spread", { ...props })
+        props.sink("assign", Object.assign({}, props))
+        props.sink("rest", rest)
+        props.sink("entries", Object.fromEntries(Object.entries(props)))
+        const forwarded = { ...props, id: "copy" }
+        return <Text id={forwarded.id} text={forwarded.text} />
+      }
+      export default function App(p: { sink: (name: string, value: unknown) => void }) {
+        const [n] = createSignal(7)
+        const log: string[] = []
+        const read = () => { log.push("read"); return n() }
+        return <Probe sink={p.sink} log={log} label="static" count={read()} text={"n" + n()} />
+      }
+    `
+    const seen: Record<string, any> = {}
+    const { tree } = mountLive(source, { sink: (name: string, value: unknown) => { seen[name] = value } })
+    try {
+      const names = ["sink", "log", "label", "count", "text"]
+      expect(seen.lazy).toBe(0)
+      expect(seen.keys).toEqual(names)
+      for (const copy of ["spread", "assign", "entries"]) {
+        expect(Object.keys(seen[copy]), copy).toEqual(names)
+        expect(seen[copy], copy).toMatchObject({ label: "static", count: 7, text: "n7" })
+      }
+      expect(Object.keys(seen.rest)).toEqual(names.filter(name => name !== "label"))
+      expect(seen.rest).toMatchObject({ count: 7, text: "n7" })
+      expect(snapshotNode(tree.root.layoutChildren[0]).props).toMatchObject({ id: "copy", text: "n7" })
+    } finally {
+      tree.dispose()
+    }
+  })
 })

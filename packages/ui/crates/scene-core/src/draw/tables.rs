@@ -3,6 +3,7 @@
 //! Owns record strides, backing growth and per-frame dirty tracking. A write that leaves the
 //! words unchanged is not dirty; growth replaces the backing and bumps its generation.
 
+use crate::store::words_equal;
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 use crate::abi::*;
@@ -174,7 +175,7 @@ impl DrawTable {
         }
         let base = idx * 12;
         let dst = self.backing.words_mut();
-        if !extended && dst[base..base + 12] == *rec {
+        if !extended && words_equal(&dst[base..base + 12], rec) {
             return false;
         }
         dst[base..base + 12].copy_from_slice(rec);
@@ -193,7 +194,7 @@ impl DrawTable {
         }
         let base = idx * 16;
         let dst = self.backing.words_mut();
-        if !extended && dst[base..base + 16] == *rec {
+        if !extended && words_equal(&dst[base..base + 16], rec) {
             return false;
         }
         dst[base..base + 16].copy_from_slice(rec);

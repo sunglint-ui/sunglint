@@ -247,6 +247,18 @@ export function createPressableState(options: PressableOptions = {}): PressableS
   const schedClearTimeout = clock?.clearTimeout ?? ((id: unknown) => hostTimers.clearTimeout(id))
   const ticker = clock?.ticker ?? sharedTicker
 
+  let hasCustomExtra = Boolean(options.extra && Object.keys(options.extra).length > 0)
+  const extra: Record<string, unknown> = {
+    longPressed: false,
+    deepPressed: false,
+  }
+  if (options.extra) {
+    const extraKeys = Object.keys(options.extra)
+    for (let i = 0; i < extraKeys.length; i++) {
+      const k = extraKeys[i]!
+      extra[k] = options.extra[k]
+    }
+  }
   const state = {
     hovered: false,
     pressed: false,
@@ -256,11 +268,7 @@ export function createPressableState(options: PressableOptions = {}): PressableS
     readonly: Boolean(options.readonly),
     invalid: Boolean(options.invalid),
     slopExceeded: false,
-    extra: {
-      longPressed: false,
-      deepPressed: false,
-      ...(options.extra ?? {}),
-    } as Record<string, unknown>,
+    extra,
   }
 
   let pressStartTime = 0
@@ -311,20 +319,28 @@ export function createPressableState(options: PressableOptions = {}): PressableS
     explicitHoldConfigured ||
     listeners.size > 0
 
-  const snapshot = (): PressableSnapshot => ({
-    ...state.extra,
-    phase: getPhase(),
-    hovered: state.hovered,
-    pressed: state.pressed,
-    focused: state.focused,
-    focusVisible: state.focusVisible,
-    disabled: state.disabled,
-    readonly: state.readonly,
-    invalid: state.invalid,
-    longPressed: Boolean(state.extra.longPressed),
-    deepPressed: Boolean(state.extra.deepPressed),
-    slopExceeded: state.slopExceeded,
-  })
+  const snapshot = (): PressableSnapshot => {
+    const base: PressableSnapshot = {
+      phase: getPhase(),
+      hovered: state.hovered,
+      pressed: state.pressed,
+      focused: state.focused,
+      focusVisible: state.focusVisible,
+      disabled: state.disabled,
+      readonly: state.readonly,
+      invalid: state.invalid,
+      longPressed: Boolean(state.extra.longPressed),
+      deepPressed: Boolean(state.extra.deepPressed),
+      slopExceeded: state.slopExceeded,
+    }
+    if (!hasCustomExtra) return base
+    const out: Record<string, unknown> = {}
+    const ekeys = Object.keys(state.extra)
+    for (let i = 0; i < ekeys.length; i++) out[ekeys[i]!] = state.extra[ekeys[i]!]
+    const bkeys = Object.keys(base)
+    for (let i = 0; i < bkeys.length; i++) out[bkeys[i]!] = base[bkeys[i]!]
+    return out as PressableSnapshot
+  }
 
   const dynamicsSnapshot = (): PressableDynamics => {
     const now = nowMs()
@@ -408,6 +424,7 @@ export function createPressableState(options: PressableOptions = {}): PressableS
     const changedKeys: string[] = []
     for (const [k, v] of Object.entries(patch)) {
       if (!Object.is(state.extra[k], v)) {
+        if (k !== "longPressed" && k !== "deepPressed") hasCustomExtra = true
         state.extra[k] = v
         changedKeys.push(k)
       }
@@ -540,21 +557,29 @@ export function createPressableState(options: PressableOptions = {}): PressableS
     emit("hover-out")
   }
 
+  const syncHandlerFlags = (): void => {
+    ;(api as { hasActivationHandler: boolean; hasSecondaryHandler: boolean }).hasActivationHandler =
+      Boolean(onPressHook) || topics.count("activate") > 0
+    ;(api as { hasActivationHandler: boolean; hasSecondaryHandler: boolean }).hasSecondaryHandler =
+      Boolean(onSecondaryPressHook) || topics.count("secondaryActivate") > 0
+  }
+
   const api: PressableState = {
-    get hasActivationHandler() {
-      return Boolean(onPressHook) || topics.count("activate") > 0
-    },
-    get hasSecondaryHandler() {
-      return Boolean(onSecondaryPressHook) || topics.count("secondaryActivate") > 0
-    },
+    hasActivationHandler: Boolean(onPressHook),
+    hasSecondaryHandler: Boolean(onSecondaryPressHook),
     snapshot,
     dynamics: dynamicsSnapshot,
     on(topic, listener) {
-      return topics.on(topic, listener, (t, count) => {
+      const off = topics.on(topic, listener, (t, count) => {
         if ((t === "dynamics" || t === "longPress") && count > 0 && state.pressed) {
           armPressSamplers()
         }
       })
+      if (topic === "activate" || topic === "secondaryActivate") syncHandlerFlags()
+      return () => {
+        off()
+        if (topic === "activate" || topic === "secondaryActivate") syncHandlerFlags()
+      }
     },
     onExtra(key, listener) {
       return extraTopics.on(key, listener as (v: unknown) => void)
@@ -774,6 +799,7 @@ export function createPressableState(options: PressableOptions = {}): PressableS
       clearHoldTimer()
       stopDynamicsTicker()
       topics.clear()
+      syncHandlerFlags()
       extraTopics.clear()
       listeners.clear()
       dynamicsListeners.clear()

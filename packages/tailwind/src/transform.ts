@@ -7,8 +7,8 @@ import { hostAppearanceProps } from "@sunglint/ui/internal/class-token"
 import { significantChildren, walkScoped } from "./ast-walk.ts"
 import { fixedColorWarnings, hasRuntimeVars, type CompiledAppearance, type StyleTarget, type TailwindCompiler } from "./compiler.ts"
 import {
-  emitCompiledAppearance, emitComponentClassToken, emitStaticClass, emitVariantStaticClass, resolveHostTarget,
-  type EmitHelpers, type ImportedBinding,
+  emitCompiledAppearance, emitComponentClassToken, emitConditionalStaticClass, emitStaticClass, emitVariantStaticClass,
+  resolveHostTarget, type EmitHelpers, type ImportedBinding,
 } from "./tw-spread.ts"
 
 export const tailwindPackage = "@sunglint/tailwind"
@@ -141,8 +141,14 @@ export function transformTailwind(
   let readVariant: string | undefined
   let mergeHostHelper: string | undefined
   let cnHelper: string | undefined
+  let twTokHelper: string | undefined
+  let twBoxHelper: string | undefined
+  let twStyleHelper: string | undefined
   const helpers: EmitHelpers = {
     readVariant: () => readVariant ??= uid("readTwVariant"),
+    twTok: () => twTokHelper ??= uid("twTok"),
+    twBox: () => twBoxHelper ??= uid("twBox"),
+    twStyle: () => twStyleHelper ??= uid("twStyle"),
   }
   const useMergeHost = () => mergeHostHelper ??= uid("mergeTwHostProps")
   const useCnHelper = () => cnHelper ??= uid("cn")
@@ -282,7 +288,7 @@ export function transformTailwind(
       }
       if (!key.trim()) continue
       const value = target
-        ? emitCompiledAppearance(compileHostClasses(target, key, prop.key.start!), helpers)
+        ? emitCompiledAppearance(compileHostClasses(target, key, prop.key.start!), helpers, target !== "text")
         : compileToken(key, prop.key.start!)
       parts.push(`((${read(prop.value)})?(${value}):undefined)`)
     }
@@ -306,6 +312,84 @@ export function transformTailwind(
       return true
     }
     return visit(call) ? patches : undefined
+  }
+
+  function unwrapExpr(node: Node): Node {
+    let cur = node
+    while (
+      cur.type === "ParenthesizedExpression" ||
+      cur.type === "TSAsExpression" ||
+      cur.type === "TSSatisfiesExpression" ||
+      cur.type === "TSNonNullExpression" ||
+      cur.type === "TSTypeAssertion"
+    ) cur = cur.expression
+    return cur
+  }
+
+  function staticBranchPatch(node: Node, target: StyleTarget, fromCn: boolean): CompiledAppearance[] | undefined {
+    const cur = unwrapExpr(node)
+    if (cur.type === "NullLiteral" || (cur.type === "BooleanLiteral" && !cur.value) ||
+        (cur.type === "Identifier" && cur.name === "undefined")) {
+      return []
+    }
+    const text = staticStringValue(cur)
+    if (text === undefined) return undefined
+    if (!text.trim()) return []
+    if (fromCn) {
+      const compiled = compiler.componentStyle(text, false, rootFontSize)
+      const p = compiled[target === "text" ? "text" : "box"]
+      return p ? [p] : []
+    }
+    return [compileHostClasses(target, text, cur.start!)]
+  }
+
+  function conditionalComposition(
+    node: Node,
+    target: StyleTarget,
+  ): { testCode: string; truePatches: CompiledAppearance[]; falsePatches: CompiledAppearance[] } | undefined {
+    const cur = unwrapExpr(node)
+    if (cur.type === "ConditionalExpression") {
+      const truePatches = staticBranchPatch(cur.consequent, target, false)
+      const falsePatches = staticBranchPatch(cur.alternate, target, false)
+      if (!truePatches || !falsePatches) return undefined
+      return { testCode: read(cur.test), truePatches, falsePatches }
+    }
+    if (cur.type === "LogicalExpression" && cur.operator === "&&") {
+      const truePatches = staticBranchPatch(cur.right, target, false)
+      if (!truePatches) return undefined
+      return { testCode: read(cur.left), truePatches, falsePatches: [] }
+    }
+    if (cur.type === "CallExpression" && cnCalls.has(cur)) {
+      const prefix: CompiledAppearance[] = []
+      const suffix: CompiledAppearance[] = []
+      let cond: { testCode: string; truePatches: CompiledAppearance[]; falsePatches: CompiledAppearance[] } | undefined
+      for (const arg of cur.arguments) {
+        const inner = unwrapExpr(arg)
+        if (!cond && inner.type === "ConditionalExpression") {
+          const tp = staticBranchPatch(inner.consequent, target, true)
+          const fp = staticBranchPatch(inner.alternate, target, true)
+          if (!tp || !fp) return undefined
+          cond = { testCode: read(inner.test), truePatches: tp, falsePatches: fp }
+          continue
+        }
+        if (!cond && inner.type === "LogicalExpression" && inner.operator === "&&") {
+          const tp = staticBranchPatch(inner.right, target, true)
+          if (!tp) return undefined
+          cond = { testCode: read(inner.left), truePatches: tp, falsePatches: [] }
+          continue
+        }
+        const staticParts = staticBranchPatch(inner, target, true)
+        if (!staticParts) return undefined
+        ;(cond ? suffix : prefix).push(...staticParts)
+      }
+      if (!cond) return undefined
+      return {
+        testCode: cond.testCode,
+        truePatches: [...prefix, ...cond.truePatches, ...suffix],
+        falsePatches: [...prefix, ...cond.falsePatches, ...suffix],
+      }
+    }
+    return undefined
   }
 
   function compileElement(node: JSXElement, target?: StyleTarget): void {
@@ -358,6 +442,15 @@ export function transformTailwind(
           emitStaticClass(source, attrs, first, patches, isText)) return
       if (patches && patches.length === 1 && patches[0].variants && !hasRuntimeVars(patches[0]) &&
           emitVariantStaticClass(source, attrs, first, patches[0], isText, helpers)) return
+      if (!patches) {
+        const cond = conditionalComposition(single, target)
+        if (cond &&
+            !cond.truePatches.some(p => p.variants || hasRuntimeVars(p)) &&
+            !cond.falsePatches.some(p => p.variants || hasRuntimeVars(p)) &&
+            emitConditionalStaticClass(source, attrs, first, cond.testCode, cond.truePatches, cond.falsePatches, isText)) {
+          return
+        }
+      }
     }
 
     const segments: string[] = []
@@ -376,7 +469,7 @@ export function transformTailwind(
         const text = staticStringValue(expr)
         if (text !== undefined) {
           const value = patch ?? compileHostClasses(target, text, attr.start!)
-          segments.push(emitCompiledAppearance(value, helpers))
+          segments.push(emitCompiledAppearance(value, helpers, !isText))
         } else if (expr) {
           compileValue(expr, target)
           segments.push(`(${read(expr)})`)
@@ -403,6 +496,9 @@ export function transformTailwind(
   if (readVariant) runtimeImports.push(`readTwVariant as ${readVariant}`)
   if (mergeHostHelper) runtimeImports.push(`mergeTwHostProps as ${mergeHostHelper}`)
   if (cnHelper) runtimeImports.push(`cn as ${cnHelper}`)
+  if (twTokHelper) runtimeImports.push(`twTok as ${twTokHelper}`)
+  if (twBoxHelper) runtimeImports.push(`twBox as ${twBoxHelper}`)
+  if (twStyleHelper) runtimeImports.push(`twStyle as ${twStyleHelper}`)
 
   if (runtimeImports.length > 0) {
     source.appendLeft(ast.program.body[0].start!, `import { ${runtimeImports.join(", ")} } from "${tailwindPackage}/runtime";\n`)

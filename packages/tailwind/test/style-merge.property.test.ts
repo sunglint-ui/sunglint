@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { getDefaultTailwindCompiler } from "../src/browser"
-import { cn, resolveClassProps } from "../src/runtime"
+import { getDefaultTailwindCompiler, transformTailwindTsx } from "../src/browser"
+import { cn, cva, resolveClassProps } from "../src/runtime"
 import type { ClassValue } from "@sunglint/ui"
 
 /** Deterministic PRNG (Mulberry32) so property tests are 100% reproducible. */
@@ -48,9 +48,16 @@ const sizes = ["size-full", "w-full", "h-full", "w-32", "w-64", "h-8", "h-12"] a
 const fills = ["bg-surface", "bg-panel", "bg-accent", "bg-s1", "bg-s2", "region-focal", "backdrop-glass"] as const
 const radii = ["rounded-md", "rounded-xl", "rounded-full"] as const
 
+const ringWidths = ["ring-1", "ring-2", "ring-4"] as const
+const ringColors = ["ring-accent", "ring-danger"] as const
+const ringOffsets = ["ring-offset-1", "ring-offset-2"] as const
+const ringOffsetColors = ["ring-offset-surface", "ring-offset-panel"] as const
+const transforms = ["translate-x-2", "translate-y-4", "scale-105", "rotate-45", "rotate-x-45", "rotate-y-12"] as const
+
 const allAtomPools = [
   borderWidths, borderColors, shadowSizes, shadowColors, insetShadowSizes, insetShadowColors,
   transitionChannels, durations, delays, easings, paddings, sizes, fills, radii,
+  ringWidths, ringColors, ringOffsets, ringOffsetColors, transforms,
 ] as const
 
 function randomPatchString(next: () => number, count: number): string {
@@ -208,6 +215,79 @@ describe("Property tests: compositional Tailwind style merging", () => {
     for (const [parts, expectedPadding] of cases) {
       const merged = resolveClassProps(cn(...parts.map(compileToken)), "box")
       expect(merged.padding).toEqual(expectedPadding)
+    }
+  })
+
+  test("Property 6 (cva pre-fold & conditional static split parity): cached cva tokens preserve cn() composition and single-varying conditional classes eliminate mergeTwHostProps", () => {
+    const baseTok = compileToken("p-2 rounded-md border border-border transition-colors shadow-xs text-xs font-medium")
+    const vActive = compileToken("bg-accent text-on-accent")
+    const vIdle = compileToken("bg-s1 text-text")
+    const sSm = compileToken("px-3 py-1")
+    const sLg = compileToken("px-6 py-3")
+    const compoundTok = compileToken("border-2")
+    const recipe = cva(baseTok, {
+      variants: {
+        active: { true: vActive, false: vIdle },
+        size: { sm: sSm, lg: sLg },
+      },
+      compoundVariants: [{ active: true, size: "lg", class: compoundTok }],
+      defaultVariants: { active: false, size: "sm" },
+    })
+
+    const priors = [compileToken("p-4 bg-panel shadow-sm"), compileToken("px-1 border-accent")]
+    const afters = [compileToken("py-4 border-4 duration-300 shadow-accent/30"), compileToken("shadow-none font-bold")]
+    for (const active of [false, true] as const) {
+      for (const size of ["sm", "lg"] as const) {
+        const a = recipe({ active, size })
+        const b = recipe({ active, size })
+        expect(a).toBe(b)
+        const refParts = [baseTok, active ? vActive : vIdle, size === "sm" ? sSm : sLg, ...(active && size === "lg" ? [compoundTok] : [])]
+        const ref = cn(...refParts)
+        expect(resolveClassProps(a, "box")).toEqual(resolveClassProps(ref, "box"))
+        expect(resolveClassProps(a, "text")).toEqual(resolveClassProps(ref, "text"))
+        for (const prior of priors) {
+          expect(resolveClassProps(cn(prior, a), "box")).toEqual(resolveClassProps(cn(prior, ref), "box"))
+          expect(resolveClassProps(cn(prior, a), "text")).toEqual(resolveClassProps(cn(prior, ref), "text"))
+        }
+        for (const after of afters) {
+          expect(resolveClassProps(cn(a, after), "box")).toEqual(resolveClassProps(cn(ref, after), "box"))
+          expect(resolveClassProps(cn(a, after), "text")).toEqual(resolveClassProps(cn(ref, after), "text"))
+        }
+      }
+    }
+
+    const ternarySrc = `
+      import { Rect } from "@sunglint/ui"
+      export const Box = (on: boolean) => <Rect width={14} height={14} class={on ? "bg-accent rounded-sm" : "bg-s1 rounded-sm"} />
+    `
+    const ternaryOut = transformTailwindTsx(ternarySrc, { compiler })!
+    expect(ternaryOut).not.toContain("mergeTwHostProps")
+    expect(ternaryOut).toContain('"radius":4')
+    expect(ternaryOut).toContain('"fill":((on)?("accent"):("s1"))')
+
+    const andSrc = `
+      import { Rect } from "@sunglint/ui"
+      export const Box = (on: boolean) => <Rect class={on && "bg-accent"} />
+    `
+    const andOut = transformTailwindTsx(andSrc, { compiler })!
+    expect(andOut).not.toContain("mergeTwHostProps")
+    expect(andOut).toContain('"fill":((on)?("accent"):(undefined))')
+  })
+
+  test("Property 7 (No field is lost): composing classes one by one equals the class string that names them all, also in states", () => {
+    const next = rng(0x51a1e007)
+    // What a state can change, and what only the base style has. No two pools write the same field.
+    const statePools = [
+      borderColors, shadowSizes, shadowColors, insetShadowSizes, insetShadowColors, ["bg-accent", "bg-s1"],
+      ringWidths, ringColors, ringOffsets, ringOffsetColors, ["opacity-50", "opacity-80"],
+      ["translate-x-1", "translate-x-2"], ["translate-y-4"], ["scale-105"], ["rotate-45"], ["rotate-x-45"], ["rotate-y-12"],
+    ] as const
+    const basePools = [...statePools, borderWidths, radii] as const
+    for (let trial = 0; trial < 300; trial++) {
+      const state = pick(next, ["", "hover:", "active:", "focus:", "focus-visible:", "disabled:", "group-hover:"])
+      const chosen = (state ? statePools : basePools).filter(() => next() < 0.4).map(pool => state + pick<string>(next, pool))
+      const composed = resolveClassProps(cn(...chosen.map(compileToken)), "box")
+      expect(composed, chosen.join(" ")).toEqual(compileStaticFastPath(chosen.join(" ")))
     }
   })
 })

@@ -12,7 +12,10 @@ export const transformIdentity = {
 } as const
 type TransformProperty = keyof typeof transformIdentity
 const transformProperties = Object.keys(transformIdentity) as TransformProperty[]
-const identity = { ...transformIdentity, opacity: 1 } as const
+const identity = {
+  translateX: 0, translateY: 0, scale: 1, scaleX: 1, scaleY: 1, rotation: 0,
+  rotateX: 0, rotateY: 0, perspective: 0, opacity: 1,
+} as const
 type Property = keyof typeof identity
 const properties = Object.keys(identity) as Property[]
 const immediate: AnimationOptions = { durationMs: 0 }
@@ -225,15 +228,18 @@ export class ViewAnimation {
       const source = this.transformSource
       const base = typeof source === "function" ? source() : source && "get" in source ? source.get() : source
       const override = this.transformOverride
-      const rotation = override?.rotation ?? override?.rotateZ ?? override?.rotate
-      const target = override ? { ...base, ...override, ...(rotation === undefined ? {} : { rotation }) } : base
-      validateOrigin(target?.origin)
-      this.targetOrigin = target?.origin
-      this.targetBackfaceHidden = target?.backfaceVisibility === "hidden"
-      this.explicitPerspective = target?.perspective !== undefined
+      const overrideRotation = override?.rotation ?? override?.rotateZ ?? override?.rotate
+      const origin = override?.origin ?? base?.origin
+      validateOrigin(origin)
+      this.targetOrigin = origin
+      this.targetBackfaceHidden = (override?.backfaceVisibility ?? base?.backfaceVisibility) === "hidden"
+      this.explicitPerspective = (override?.perspective ?? base?.perspective) !== undefined
       let active = false
-      for (const key of transformProperties) {
-        const value = key === "rotation" ? target?.rotation ?? target?.rotateZ ?? target?.rotate : target?.[key]
+      for (let i = 0; i < transformProperties.length; i++) {
+        const key = transformProperties[i]
+        const value = key === "rotation"
+          ? (overrideRotation ?? base?.rotation ?? base?.rotateZ ?? base?.rotate)
+          : (override?.[key] ?? base?.[key])
         if (this.sample(key, value, now, tOptions)) active = true
       }
       const opacity = this.opacityOverride ?? this.opacitySource

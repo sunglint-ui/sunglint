@@ -18,7 +18,7 @@ import type { ShaderPaint } from "../render/shader-paint"
 import type { EditorTextServices, TextCache } from "../text/layout"
 import type { DirectInteractionController } from "./direct-interaction"
 import { Observation } from "./reactive"
-import { constantPaintColor, type PaintColor } from "../render/theme"
+import { constantPaintColor, type PaintColor, type Theme } from "../render/theme"
 import { readPaintColor, type ThemeSource } from "./theme-fields"
 import { clearStage2TemplateBindings, unbindHostShared, type HostNode, type OverlayNode } from "./tree-nodes"
 import type { Bounds, ColorSource, OverlayAnchor, OverlayPlacement, Size } from "./views"
@@ -227,6 +227,7 @@ export interface DirectScrollSlot {
 export interface DirectTextGlyphState {
   font: string
   color: string
+  theme?: Theme
   scale: number
   revision: number
   height: number
@@ -456,6 +457,15 @@ export class SharedCutoverState {
   coldPaintBuf = new Uint32Array(64)
   readonly presBuf = new Uint32Array(24)
   readonly scratchFragments: FragmentPaint[] = []
+  readonly scratchFragmentPool: {
+    fragment: FragmentPaint["fragment"]
+    text: string
+    font: string
+    x: number
+    direction: FragmentPaint["direction"]
+    underline: 0
+    color: FragmentPaint["color"]
+  }[] = []
   readonly directBackdrops = new HandleSlotMap<DirectBackdropState>()
   readonly directDegradedFallbackObs = new HandleSlotMap<Observation>()
   readonly paintSubscriptions = new PaintSubscriptions(this)
@@ -678,19 +688,43 @@ export class SharedCutoverState {
     cmd.setNodeGlyphs(handle, packed.count, packed.runTextures, packed.runCounts, count, packed.words,
       packed.minX, packed.minY, packed.maxX, packed.maxY)
     let entry = prev
-    if (entry) this.releaseGlyphRuns(entry)
-    else {
-      entry = {
-        font: "", color: "", scale: 0, revision: 0, height: 0, text: "", wrapped: undefined,
-        runTextures: new Array(count), runCounts: new Array(count), runCount: 0,
+    if (entry) {
+      if (count === 1 && entry.runCount === 1) {
+        const oldTex = entry.runTextures[0]
+        if (oldTex && (oldTex.references -= entry.runCounts[0]) <= 0) { oldTex.references = 0; this.directTexturesReleased = true }
+        entry.runTextures[0] = packed.runTextures[0]
+        entry.runCounts[0] = packed.runCounts[0]
+        packed.resetTransferred()
+        return entry
       }
-      this.directTextGlyphs.set(handle, entry)
+      const oldCount = entry.runCount
+      for (let i = 0; i < oldCount; i++) {
+        const tex = entry.runTextures[i]
+        if (tex && (tex.references -= entry.runCounts[i]) <= 0) { tex.references = 0; this.directTexturesReleased = true }
+      }
+      for (let r = 0; r < count; r++) {
+        entry.runTextures[r] = packed.runTextures[r]
+        entry.runCounts[r] = packed.runCounts[r]
+      }
+      for (let r = count; r < oldCount; r++) entry.runTextures[r] = undefined
+      entry.runCount = count
+      packed.resetTransferred()
+      return entry
     }
-    for (let r = 0; r < count; r++) {
-      entry.runTextures[r] = packed.runTextures[r]
-      entry.runCounts[r] = packed.runCounts[r]
+    const runTextures: (CachedTexture | undefined)[] = count === 1 ? [packed.runTextures[0]] : []
+    const runCounts: number[] = count === 1 ? [packed.runCounts[0]] : []
+    if (count > 1) {
+      for (let r = 0; r < count; r++) {
+        runTextures.push(packed.runTextures[r])
+        runCounts.push(packed.runCounts[r])
+      }
     }
-    entry.runTextures.length = entry.runCounts.length = entry.runCount = count
+    entry = {
+      font: "", color: "", theme: undefined, scale: 0, revision: 0, height: 0, text: "", wrapped: undefined,
+      runs: undefined, width: undefined, align: undefined, underline: undefined, strikethrough: undefined,
+      insetLeft: undefined, prefixLines: undefined, runTextures, runCounts, runCount: count,
+    }
+    this.directTextGlyphs.set(handle, entry)
     packed.resetTransferred()
     return entry
   }
@@ -707,11 +741,13 @@ export class SharedCutoverState {
   }
 
   releaseGlyphRuns(entry: DirectTextGlyphState): void {
-    for (let i = 0; i < entry.runCount; i++) {
+    const count = entry.runCount
+    for (let i = 0; i < count; i++) {
       const tex = entry.runTextures[i]
+      entry.runTextures[i] = undefined
       if (tex && (tex.references -= entry.runCounts[i]) <= 0) { tex.references = 0; this.directTexturesReleased = true }
     }
-    entry.runTextures.length = entry.runCounts.length = entry.runCount = 0
+    entry.runCount = 0
   }
 
   releaseAllDirectTextGlyphs(backend?: SharedSceneBackend): void {

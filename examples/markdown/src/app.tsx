@@ -10,8 +10,13 @@ import {
 import { StorageContext, type StateStorage } from "@sunglint/ui/host"
 import {
   Button, CodeEditor, Input, LazyMarkdownView, Tabs, TabsList, TabsTrigger, VerticalScrollbar,
-  type CodeCursorPosition, type MarkdownDocument, type MarkdownHeading,
+  extractMarkdownBlockAnchors, findBlockAnchorForLine, mathPlugin, mermaidPlugin,
+  type CodeCursorPosition, type CodeEditorHandle, type CodeRange,
+  type MarkdownDocument, type MarkdownHeading,
 } from "@sunglint/components"
+import {
+  createScrollSyncGuard, findDocumentMatches, lineForPreviewScrollRatio,
+} from "./document-sync"
 import {
   createMarkdownParserClient, isMarkdownFile, parseMarkdownSync,
   type MarkdownParserClient, type ParsedPayload,
@@ -20,6 +25,8 @@ import {
   createMarkdownDocumentStore, normalizeMarkdownFilename,
   type MarkdownDocumentStore, type MarkdownFileRecord, type MarkdownViewMode, type SidebarTab,
 } from "./store"
+
+const plugins = [mathPlugin, mermaidPlugin]
 
 export type { MarkdownViewMode, SidebarTab, MarkdownFileRecord, MarkdownDocumentStore }
 
@@ -58,6 +65,7 @@ export interface MarkdownAppController {
   newDocument(): void
   saveDocument(saveAs?: boolean): void
   startRename(): void
+  openFind(): void
   setMode(mode: MarkdownViewMode): void
   toggleSidebar(): void
 }
@@ -481,9 +489,126 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
   const [renameDraft, setRenameDraft] = createSignal("")
   let renameInputFocused = false
 
+  // Phase 4: In-document search (`Cmd/Ctrl + F`) & split-pane bidirectional scroll sync
+  const [findOpen, setFindOpen] = createSignal(false)
+  const [findQuery, setFindQuery] = createSignal("")
+  const [findIndex, setFindIndex] = createSignal(0)
+  const [syncScrollEnabled, setSyncScrollEnabled] = createSignal(true)
+  let editorHandle: CodeEditorHandle | undefined
+  const scrollSyncGuard = createScrollSyncGuard(160)
+  let lastSyncedPreviewOffset = -1
+
+  const blockAnchors = createMemo(() => extractMarkdownBlockAnchors(parsedDoc()))
+  const findResult = createMemo(() => {
+    if (!findOpen()) return { matches: [], truncated: false }
+    return findDocumentMatches(activeRecord()?.source ?? "", findQuery())
+  })
+  const findHighlightRanges = createMemo<readonly CodeRange[]>(() => findResult().matches)
+  const clampedFindIndex = createMemo(() => {
+    const count = findResult().matches.length
+    if (count === 0) return -1
+    const idx = findIndex()
+    return ((idx % count) + count) % count
+  })
+
   const scrollController = createScrollController()
   const filesScrollController = createScrollController()
   const outlineScrollController = createScrollController()
+
+  function jumpToSearchMatch(targetIdx: number): void {
+    const matches = findResult().matches
+    if (matches.length === 0) return
+    const nextIdx = ((targetIdx % matches.length) + matches.length) % matches.length
+    setFindIndex(nextIdx)
+    const match = matches[nextIdx]
+    const currentMode = mode()
+    if (currentMode === "split" || currentMode === "source") {
+      editorHandle?.select(match.start, match.end)
+    }
+    if (currentMode === "reader" || currentMode === "split") {
+      const anchor = findBlockAnchorForLine(blockAnchors(), match.line)
+      if (anchor) {
+        scrollSyncGuard.tryAcquire("editor")
+        scrollController.scrollTo(anchor.key, { align: "center" })
+      }
+    }
+  }
+
+  function openFindBar(): void {
+    setFindOpen(true)
+    if (findQuery().trim().length > 0 && findResult().matches.length > 0) {
+      jumpToSearchMatch(Math.max(0, clampedFindIndex()))
+    }
+  }
+
+  function closeFindBar(): void {
+    setFindOpen(false)
+    if (mode() !== "reader") editorHandle?.focus()
+  }
+
+  function handleFindQueryChange(next: string): void {
+    setFindQuery(next)
+    setFindIndex(0)
+    const result = findDocumentMatches(activeRecord()?.source ?? "", next)
+    if (result.matches.length > 0) {
+      const match = result.matches[0]
+      if (mode() === "split" || mode() === "source") {
+        editorHandle?.select(match.start, match.end)
+      }
+      if (mode() === "reader" || mode() === "split") {
+        const anchor = findBlockAnchorForLine(blockAnchors(), match.line)
+        if (anchor) {
+          scrollSyncGuard.tryAcquire("editor")
+          scrollController.scrollTo(anchor.key, { align: "center" })
+        }
+      }
+    }
+  }
+
+  function handleFindKeyDown(event: KeyInputEvent): boolean | void {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      closeFindBar()
+      return true
+    }
+    if (event.key === "Enter") {
+      event.preventDefault()
+      const delta = event.shiftKey ? -1 : 1
+      jumpToSearchMatch(clampedFindIndex() + delta)
+      return true
+    }
+  }
+
+  function syncPreviewToSourceLine(line: number): void {
+    if (mode() !== "split" || !syncScrollEnabled()) return
+    const anchor = findBlockAnchorForLine(blockAnchors(), line)
+    if (!anchor) return
+    if (!scrollSyncGuard.tryAcquire("editor")) return
+    scrollController.scrollTo(anchor.key, { align: "start" })
+  }
+
+  function handleEditorCursorChange(next: CodeCursorPosition): void {
+    setCursor(next)
+    syncPreviewToSourceLine(next.line)
+  }
+
+  function handleEditorScroll(topLine: number): void {
+    syncPreviewToSourceLine(topLine)
+  }
+
+  // Preview -> Editor reverse scroll sync in Split mode (guarded against feedback ping-pong).
+  createEffect(() => {
+    const m = scrollController.metrics.get()
+    if (mode() !== "split" || !syncScrollEnabled()) {
+      lastSyncedPreviewOffset = m.offset
+      return
+    }
+    if (m.maxOffset <= 0 || Math.abs(m.offset - lastSyncedPreviewOffset) < 4) return
+    lastSyncedPreviewOffset = m.offset
+    if (!scrollSyncGuard.tryAcquire("preview")) return
+    const targetLine = lineForPreviewScrollRatio(blockAnchors(), m.offset / m.maxOffset)
+    editorHandle?.scrollToLine(targetLine)
+  })
   let cancelActiveStream: (() => void) | undefined
   let parseSeq = 0
   let editTimer: ReturnType<typeof setTimeout> | undefined
@@ -648,6 +773,8 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
 
   function selectRecordById(id: string): void {
     cancelRename()
+    scrollSyncGuard.reset()
+    lastSyncedPreviewOffset = -1
     const record = docStore.selectRecord(id)
     if (!record) return
     parseRecordOffThread(record)
@@ -959,9 +1086,26 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
       }
       return false
     }
+    if (event.key === "Escape" && findOpen()) {
+      event.preventDefault()
+      closeFindBar()
+      return true
+    }
     const primary = event.metaKey || event.ctrlKey
     if (!primary || event.altKey) return false
     const key = event.key.toLowerCase()
+    if (key === "f" && !event.shiftKey) {
+      event.preventDefault()
+      openFindBar()
+      return true
+    }
+    if (key === "g") {
+      if (findOpen() && findResult().matches.length > 0) {
+        event.preventDefault()
+        jumpToSearchMatch(clampedFindIndex() + (event.shiftKey ? -1 : 1))
+        return true
+      }
+    }
     if (key === "s") {
       event.preventDefault()
       void handleSaveDocument(event.shiftKey)
@@ -1014,6 +1158,7 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
     newDocument: handleNewDocument,
     saveDocument: saveAs => { void handleSaveDocument(Boolean(saveAs)) },
     startRename: () => startRename(activeRecord()?.id),
+    openFind: openFindBar,
     setMode: next => docStore.setMode(next),
     toggleSidebar: () => setSidebarAnimated(!sidebarOpen()),
   })
@@ -1093,11 +1238,15 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
       <Show when={activeId()} keyed>
         {() => (
           <CodeEditor
+            ref={handle => { editorHandle = handle }}
             value={activeRecord()?.source ?? ""}
             onChange={handleEditSource}
             onKeyDown={handleAppShortcut}
             onSubmit={() => { void handleSaveDocument(false) }}
-            onCursorChange={setCursor}
+            onCursorChange={handleEditorCursorChange}
+            onScroll={handleEditorScroll}
+            highlights={findOpen() ? findHighlightRanges() : undefined}
+            activeHighlight={findOpen() && clampedFindIndex() >= 0 ? clampedFindIndex() : undefined}
             language="markdown"
             variant="flush"
             background={sourceFill()}
@@ -1610,8 +1759,60 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
 
             <WindowDragRegion grow={1} height={44} />
 
-            {/* Trailing Controls: Built-in 3-Mode Tabs (Reader | Split | Source) */}
+            {/* Trailing Controls: Search Toggle, Split Sync Toggle & 3-Mode Tabs */}
             <Row align="center" gap={6}>
+              <Show when={mode() === "split"}>
+                <Row
+                  height={24}
+                  padding={{ left: 7, right: 7 }}
+                  align="center"
+                  cursor="pointer"
+                  style={{
+                    fill: syncScrollEnabled() ? navActiveFill() : "transparent",
+                    radius: 6,
+                    hover: { fill: syncScrollEnabled() ? navActiveFill() : subtleHoverFill() },
+                  }}
+                  accessibility={() => ({
+                    role: "button",
+                    label: syncScrollEnabled() ? "Disable scroll sync" : "Enable scroll sync",
+                    checked: syncScrollEnabled(),
+                    onPress: () => setSyncScrollEnabled(prev => !prev),
+                  })}
+                  onClick={() => setSyncScrollEnabled(prev => !prev)}
+                >
+                  <Text
+                    text="Sync"
+                    accessibility={false}
+                    class={syncScrollEnabled() ? "text-xs font-medium text-accent" : "text-xs text-muted-text"}
+                  />
+                </Row>
+              </Show>
+
+              <Row
+                height={24}
+                padding={{ left: 7, right: 7 }}
+                align="center"
+                cursor="pointer"
+                style={{
+                  fill: findOpen() ? navActiveFill() : "transparent",
+                  radius: 6,
+                  hover: { fill: findOpen() ? navActiveFill() : subtleHoverFill() },
+                }}
+                accessibility={() => ({
+                  role: "button",
+                  label: findOpen() ? "Close Find" : "Find in document",
+                  checked: findOpen(),
+                  onPress: () => (findOpen() ? closeFindBar() : openFindBar()),
+                })}
+                onClick={() => (findOpen() ? closeFindBar() : openFindBar())}
+              >
+                <Text
+                  text="Find"
+                  accessibility={false}
+                  class={findOpen() ? "text-xs font-medium text-accent" : "text-xs text-muted-text"}
+                />
+              </Row>
+
               <Tabs value={mode()} onChange={next => docStore.setMode(next)} size="sm" gap={0}>
                 <TabsList class="p-0.5 rounded-lg">
                   <TabsTrigger value="reader" ariaLabel="Reader Mode" class="h-6 px-2">
@@ -1645,6 +1846,60 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
                 width={`${Math.max(10, Math.round(progressRatio() * 100))}%`}
                 style={{ fill: "accent" }}
               />
+            </Row>
+          </Show>
+
+          {/* In-Document Search Bar (Cmd/Ctrl + F) */}
+          <Show when={findOpen()}>
+            <Row
+              height={36}
+              padding={{ left: 12, right: 12 }}
+              gap={8}
+              align="center"
+              style={{ fill: gutterFill(), borderBottom: { width: 1, color: hairlineColor() } }}
+            >
+              <Input
+                value={findQuery()}
+                onChange={handleFindQueryChange}
+                onKeyDown={handleFindKeyDown}
+                placeholder="Find in document…"
+                ariaLabel="Find in document"
+                size="sm"
+                autoFocus
+                width={240}
+              />
+              <Text
+                text={
+                  findQuery().trim().length === 0
+                    ? ""
+                    : findResult().matches.length === 0
+                      ? "No matches"
+                      : `${clampedFindIndex() + 1} / ${findResult().matches.length}${findResult().truncated ? "+" : ""}`
+                }
+                class="text-xs font-mono text-muted-text"
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={findResult().matches.length === 0}
+                ariaLabel="Previous match"
+                onPress={() => jumpToSearchMatch(clampedFindIndex() - 1)}
+              >
+                Prev
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={findResult().matches.length === 0}
+                ariaLabel="Next match"
+                onPress={() => jumpToSearchMatch(clampedFindIndex() + 1)}
+              >
+                Next
+              </Button>
+              <Spacer />
+              <Button size="sm" variant="ghost" ariaLabel="Close search" onPress={closeFindBar}>
+                Close
+              </Button>
             </Row>
           </Show>
 
@@ -1704,6 +1959,7 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
                           <LazyMarkdownView
                             grow={1}
                             document={parsedDoc()}
+                            plugins={plugins}
                             padding={{ top: 28, bottom: 44, left: 32, right: 32 }}
                             gap={15}
                             wrapCode={wrapCode()}
@@ -1722,6 +1978,7 @@ export function MarkdownApp(props: MarkdownAppProps): Child {
                   <LazyMarkdownView
                     grow={1}
                     document={parsedDoc()}
+                    plugins={plugins}
                     padding={{
                       top: 34,
                       bottom: 52,

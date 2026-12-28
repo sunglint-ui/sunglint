@@ -154,6 +154,184 @@ function buildStressMarkdown(): string {
   return lines.join("\n")
 }
 
+const DIAGRAMS_MATH_MD = `---
+title: Diagrams, LaTeX Math & GFM Showcase
+author: Sunglint Team
+tags: [mermaid, latex, gfm, gpu]
+---
+
+# Diagrams, LaTeX Math & Alerts
+
+Sunglint renders **Mermaid flowcharts** and **LaTeX math** with a 100% pure-TypeScript GPU layout and vector engine—zero DOM, identical output on macOS, Windows, and Web[^gpu]. Jump straight to [LaTeX Math](#3-latex-display-inline-math) or visit https://sunglint-ui.github.io/sunglint/.
+
+> [!TIP]
+> Click **Source** on any diagram or equation card to inspect raw markup, press <kbd>Cmd</kbd>+<kbd>S</kbd> to save, or click **Copy** on any fenced code block.
+
+## 1. Mermaid Flowchart (Subgraphs, Shapes & Styled Edges)
+
+\`\`\`mermaid
+flowchart LR
+  Input([Markdown Source]) --> Parser[[Streaming Parser]]
+  subgraph Engine [Pure-TS GPU Pipeline]
+    direction LR
+    Parser -->|blocks| AST[(mdast Tree)]
+    AST --> Mermaid{Mermaid?}
+    AST --> Math{LaTeX?}
+    Mermaid -->|flowchart| Sugiyama[Sugiyama Layout]
+    Math -->|2D box| TeX[TeX Box Engine]
+    Sugiyama --> GPU((GPU Canvas))
+    TeX --> GPU
+  end
+  GPU ==> Screen([120fps Display])
+  classDef accent fill:#2563eb,stroke:#1d4ed8,color:#ffffff
+  class GPU accent
+\`\`\`
+
+### Sequence Diagram (Lifelines, Activations & Control Fragments)
+
+\`\`\`mermaid
+sequenceDiagram
+  autonumber
+  actor U as User
+  participant E as CodeEditor
+  participant W as Worker
+  participant G as GPU Scene
+  U->>+E: Type keystroke
+  E->>+W: parseMarkdownIncremental(edit)
+  Note right of W: Reuses unchanged AST prefix
+  alt Fast path hit
+    W-->>E: Incremental delta (<0.15ms)
+  else Fence or $$ changed
+    W-->>-E: Full fast re-parse
+  end
+  E->>G: Commit visible blocks
+  deactivate E
+\`\`\`
+
+### State Diagram (Composite States & Transitions)
+
+\`\`\`mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Idle
+  Idle --> Streaming : drop 5MB file
+  state Streaming {
+    [*] --> PreviewSlice
+    PreviewSlice --> BackgroundChunks : first 24 KB
+    BackgroundChunks --> [*] : EOF
+  }
+  Streaming --> Interactive : atomic commit
+  Interactive --> [*] : close
+\`\`\`
+
+### XY Chart & Pie Chart (Powered Directly by \`@sunglint/components\` \`chart/\`)
+
+\`\`\`mermaid
+xychart-beta
+  title "100K-Word Typing Latency (ms)"
+  x-axis [Baseline, RopeSafe, Incremental, Stream]
+  y-axis "Latency (ms)" 0 --> 12
+  bar [10.4, 1.8, 0.27, 0.12]
+  line [10.4, 1.8, 0.27, 0.12]
+\`\`\`
+
+\`\`\`mermaid
+pie showData
+  title Frame Budget Allocation
+  "GPU Present" : 45
+  "Text Layout" : 25
+  "Incremental Parse" : 15
+  "Idle Headroom" : 15
+\`\`\`
+
+\`\`\`mermaid
+gantt
+  title Release Roadmap
+  dateFormat YYYY-MM-DD
+  section Core Engine
+  Parser & AST        :done, p1, 2026-01-01, 5d
+  Sugiyama & TeX GPU  :done, p2, after p1, 6d
+  section Chart & Polish
+  Dual-Axis & Presets :active, p3, after p2, 5d
+  Release Candidate   :crit, p4, after p3, 3d
+\`\`\`
+
+\`\`\`mermaid
+quadrantChart
+  title Rendering Strategy Matrix
+  x-axis Low Complexity --> High Complexity
+  y-axis Low Impact --> High Impact
+  quadrant-1 Strategic Bet
+  quadrant-2 Quick Win
+  quadrant-3 Defer
+  quadrant-4 Optimize Later
+  DirectDraw GPU: [0.78, 0.92]
+  Lazy Wrap: [0.32, 0.85]
+  Chart Presets: [0.28, 0.74]
+  SVG Export: [0.42, 0.62]
+\`\`\`
+
+## 2. Code Meta, Line Highlights & Collapsible Details
+
+\`\`\`ts title="pipeline.ts" {2,4-5} showLineNumbers
+export async function* readDocument(chunks: AsyncIterable<string>, signal?: AbortSignal) {
+  let source = ""
+  for await (const chunk of chunks) {
+    if (signal?.aborted) return
+    yield parseMarkdown(source += chunk)
+  }
+}
+\`\`\`
+
+<details>
+<summary>Show chemical & keyboard formatting notes</summary>
+
+Water is H<sub>2</sub>O, a kibibyte is 2<sup>10</sup> bytes, and <mark>highlighted prose</mark> stays selectable alongside <kbd>Ctrl</kbd>+<kbd>K</kbd>.
+
+</details>
+
+## 3. LaTeX Display & Inline Math
+
+Inline math like $E = mc^2$, $O(N \\log N)$, and $\\alpha + \\beta \\le \\gamma$ flows natively inside prose with full text selection. Complex inline 2D formulas such as $\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$ render directly on the GPU canvas.
+
+### Gaussian Integral & Fourier Transform
+
+$$
+\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}, \\qquad \\hat{f}(\\xi) = \\int_{-\\infty}^{\\infty} f(x)\\,e^{-2\\pi i x \\xi}\\,dx
+$$
+
+### Matrix Multiplication & Piecewise Cases
+
+$$
+\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}
+\\begin{pmatrix} x \\\\ y \\end{pmatrix}
+=
+\\begin{cases}
+  ax + by & \\text{if } x \\ge 0 \\\\
+  cx + dy & \\text{otherwise}
+\\end{cases}
+$$
+
+### Series Convergence, Labeled Arrows & Augmented Matrices
+
+$$
+\\sum_{\\substack{1 \\le i \\le n \\\\ i \\neq j}} \\frac{1}{i^2} \\xrightarrow[n \\to \\infty]{\\text{Euler}} \\frac{\\pi^2}{6}, \\qquad A \\overset{\\text{def}}{=} \\left[\\begin{array}{cc|c} 1 & 2 & 5 \\\\ \\hline 3 & \\cancel{0} & 7 \\end{array}\\right] \\tag{1}
+$$
+
+## 4. GitHub Alerts & GFM Strikethrough
+
+> [!NOTE]
+> ~~Legacy DOM-based renderers~~ are replaced by pure GPU vector tessellation and unified text measurement.
+
+> [!IMPORTANT]
+> Currency amounts like $5 and $10 stay plain text and are never misparsed as inline LaTeX.
+
+> [!WARNING]
+> Incomplete or streaming diagrams gracefully fall back to syntax-highlighted source until the block is valid.
+
+[^gpu]: All diagrams, equations, tables, and prose paint directly onto Sunglint's unified GPU quad and Lyon vector scene graph.
+`
+
 let cachedStress: string | undefined
 
 export function getShowcaseSamples(): readonly MarkdownSample[] {
@@ -163,6 +341,12 @@ export function getShowcaseSamples(): readonly MarkdownSample[] {
       label: "Welcome",
       filename: "sunglint-markdown.md",
       source: OVERVIEW_MD,
+    },
+    {
+      id: "diagrams-math",
+      label: "Diagrams & Math",
+      filename: "diagrams-and-math.md",
+      source: DIAGRAMS_MATH_MD,
     },
     {
       id: "spec",

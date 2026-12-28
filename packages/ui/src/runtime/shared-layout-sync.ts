@@ -4,6 +4,7 @@ import {
 } from "../layout/values"
 import { viewportLayoutOf, type LayoutAxis } from "../layout/protocol"
 import { AnimationSampler, readNumberSource } from "../render/animation"
+import { hasInlineBox, prepareParagraph } from "../text/inline-box"
 import type { TextLayoutEngine } from "../text/layout"
 import type { ContentPadding } from "../layout/padding"
 import {
@@ -743,34 +744,43 @@ function hasHardBreakChar(text: string): boolean {
   return false
 }
 
-/** Extract the exact width-invariance proof `(fitMinWidth, fitHeight)` for `<Text>` or `<Paragraph>`. */
-export function resolveNodeFitProof(node: HostNode): readonly [number, number] {
+const scratchFitProof: [number, number] = [Number.NaN, Number.NaN]
+
+function writeNodeFitProof(node: HostNode, out: [number, number]): void {
   if (node.spec.kind === "text") {
     const cache = node.textCache, fitW = cache?.fitWidth, wrapped = cache?.wrapped, p = node.spec.props
     if (fitW === undefined || !wrapped || cache.lineHeight !== dimension(p.lineHeight ?? 20) ||
         cache.maxLines !== p.maxLines || !Number.isFinite(fitW) || fitW < 0 || !Number.isFinite(wrapped.height) || wrapped.height < 0) {
-      return NO_FIT_PROOF
+      out[0] = Number.NaN; out[1] = Number.NaN; return
     }
     const minW = f32Ceil(fitW)
-    return Number.isFinite(minW) ? [minW, wrapped.height] : NO_FIT_PROOF
+    if (Number.isFinite(minW)) { out[0] = minW; out[1] = wrapped.height } else { out[0] = Number.NaN; out[1] = Number.NaN }
+    return
   }
   if (node.spec.kind === "paragraph") {
     const cache = node.paragraphCache, fitW = cache?.fitWidth, wrapped = cache?.wrapped, p = node.spec.props
     if (fitW === undefined || !wrapped || wrapped.lineHeight !== dimension(p.lineHeight ?? 20) ||
         wrapped.maxLines !== (p.maxLines ?? Infinity) || wrapped.overflow !== (p.overflow ?? "clip") ||
         !Number.isFinite(fitW) || fitW < 0 || !Number.isFinite(wrapped.height) || wrapped.height < 0) {
-      return NO_FIT_PROOF
+      out[0] = Number.NaN; out[1] = Number.NaN; return
     }
     let exactMinW = fitW
     const inset = node.paragraphInset
     if (inset) {
-      if (inset.left !== inset.preferred) return NO_FIT_PROOF
+      if (inset.left !== inset.preferred) { out[0] = Number.NaN; out[1] = Number.NaN; return }
       if (inset.preferred > 0) exactMinW = Math.max(inset.preferred + 1, fitW + inset.preferred)
     }
     const minW = f32Ceil(exactMinW)
-    return Number.isFinite(minW) ? [minW, wrapped.height] : NO_FIT_PROOF
+    if (Number.isFinite(minW)) { out[0] = minW; out[1] = wrapped.height } else { out[0] = Number.NaN; out[1] = Number.NaN }
+    return
   }
-  return NO_FIT_PROOF
+  out[0] = Number.NaN; out[1] = Number.NaN
+}
+
+/** Extract the exact width-invariance proof `(fitMinWidth, fitHeight)` for `<Text>` or `<Paragraph>`. */
+export function resolveNodeFitProof(node: HostNode): readonly [number, number] {
+  writeNodeFitProof(node, scratchFitProof)
+  return Number.isNaN(scratchFitProof[0]) ? NO_FIT_PROOF : [scratchFitProof[0], scratchFitProof[1]]
 }
 
 function resolveContainerOwnWidth(node: HostNode, incoming: ConstraintState, values?: LayoutValues): ConstraintState {
@@ -981,8 +991,8 @@ function syncTextIsland(node: HostNode, h: number, env: LayoutPassEnv, assignedW
     }
     node.textCache.maxLines = spec.props.maxLines
   }
-  const [fitMinW, fitH] = resolveNodeFitProof(node)
-  publishIslandMetrics(env.cmd, node, h, idealW, publishMeasured ? wrapW! : assignedW, publishMeasured ? (node.textCache.wrapped?.height ?? 0) : Number.NaN, fitMinW, fitH)
+  writeNodeFitProof(node, scratchFitProof)
+  publishIslandMetrics(env.cmd, node, h, idealW, publishMeasured ? wrapW! : assignedW, publishMeasured ? (node.textCache.wrapped?.height ?? 0) : Number.NaN, scratchFitProof[0], scratchFitProof[1])
   return textLayoutsDelta
 }
 
@@ -998,7 +1008,7 @@ function prepareIsland(node: HostNode, env: LayoutPassEnv, hint?: IslandPrepHint
     if (hint?.skipParagraphIdeal || isLayerMatchParent || fixedNumW !== undefined) {
       const reuseValid = Boolean(jsLayout?.epoch && node.layoutValid === jsLayout.epoch && node.paragraphCache?.revision === textRevision && node.paragraphCache.wrapped)
       if (!reuseValid) {
-        node.paragraphCache = text.prepareParagraph(node.paragraphCache, node.spec.props, textRevision)
+        node.paragraphCache = prepareParagraph(text, node.paragraphCache, node.spec.props, textRevision)
         const measureInset = node.spec.props.measureInsetLeft
         if (measureInset) {
           (node.paragraphInset ??= { preferred: 0, left: 0 }).preferred = dimension(node.measureWidthObservation!.run(() => measureInset({ text, textRevision })))
@@ -1031,7 +1041,8 @@ function prepareIsland(node: HostNode, env: LayoutPassEnv, hint?: IslandPrepHint
         }
       }
     }
-    ;[fitMinW, fitH] = resolveNodeFitProof(node)
+    writeNodeFitProof(node, scratchFitProof)
+    fitMinW = scratchFitProof[0]; fitH = scratchFitProof[1]
   } else if (jsLayout) {
     if (jsLayout.epoch) propagateInvalidDescendant(node, jsLayout.epoch)
     if (!isLayerMatchParent) idealW = jsLayout.idealWidth(node)
@@ -1046,8 +1057,8 @@ function measureIslandFromEvent(node: HostNode, assignedW: number, env: LayoutPa
   if (node.spec.kind === "text" && env.text) return syncTextIsland(node, h, env, assignedW)
   if (!env.jsLayout) return 0
   const outH = env.jsLayout.remeasure(node, assignedW)
-  const [fitMinW, fitH] = resolveNodeFitProof(node)
-  publishIslandMetrics(env.cmd, node, h, node.idealWidth ?? 0, assignedW, node.naturalHeight ?? outH, fitMinW, fitH)
+  writeNodeFitProof(node, scratchFitProof)
+  publishIslandMetrics(env.cmd, node, h, node.idealWidth ?? 0, assignedW, node.naturalHeight ?? outH, scratchFitProof[0], scratchFitProof[1])
   return 0
 }
 
@@ -1212,17 +1223,52 @@ function planAndSyncLayoutGraph(
       let prefetchBatch: Array<readonly [NonNullable<HostNode["paragraphCache"]>, Extract<HostSpec, { kind: "paragraph" }>["props"]]> | undefined
       if (text?.prefetchParagraphs && scope.dirtyIslands.size > 1) {
         for (const island of scope.dirtyIslands) {
-          if (island.spec.kind === "paragraph" && island.paragraphCache?.revision === textRevision) {
+          if (island.spec.kind === "paragraph" && island.paragraphCache?.revision === textRevision && !hasInlineBox(island.spec.props.runs)) {
             (prefetchBatch ??= []).push([island.paragraphCache, island.spec.props])
           }
         }
       }
       const endPrefetch = prefetchBatch && prefetchBatch.length > 1 ? text!.prefetchParagraphs!(prefetchBatch) : undefined
       try {
+        let lastTextParent: HostNode | undefined
+        let lastTextParentSelf: ConstraintState | undefined
+        let lastTextRowInnerMaxW: number | undefined
         for (const island of scope.dirtyIslands) {
           if (!scope.islandNodes.has(island) || !island.sharedHandle) continue
+          if (island.spec.kind === "text" && text) {
+            let upperW: number | undefined
+            if (typeof island.spec.props.width !== "number") {
+              const parent = island.layoutParent
+              if (parent && parent.spec.kind !== "grid") {
+                if (parent !== lastTextParent) {
+                  lastTextParent = parent
+                  const self = resolveContainerOwnWidth(parent, resolveNodeIncomingConstraint(parent, rootConstraint, values), values)
+                  lastTextParentSelf = self
+                  if (parent.spec.kind === "row") {
+                    const padH = parent.padding.horizontal
+                    lastTextRowInnerMaxW = self.maxAvailW !== undefined
+                      ? (self.maxAvailW === Infinity ? Infinity : Math.max(0, self.maxAvailW - padH)) : undefined
+                  } else {
+                    lastTextRowInnerMaxW = undefined
+                  }
+                }
+                if (parent.spec.kind === "row" && island.spec.props.width === undefined) {
+                  upperW = lastTextRowInnerMaxW
+                } else {
+                  const inc = stepChildConstraint(parent, island, lastTextParentSelf!)
+                  upperW = inc.definiteW ?? inc.maxAvailW
+                }
+              } else {
+                const inc = resolveNodeIncomingConstraint(island, rootConstraint, values)
+                upperW = inc.definiteW ?? inc.maxAvailW
+              }
+            }
+            textLayouts += syncTextIsland(island, island.sharedHandle, env, Number.NaN, upperW ?? maxSingleLineW)
+            rebuiltIslands.add(island)
+            continue
+          }
           let hint = scope.lastIslandHints.get(island)
-          if (!hint || island.spec.kind === "text") {
+          if (!hint) {
             hint = hintFromConstraint(island, resolveNodeIncomingConstraint(island, rootConstraint, values))
             if (island.spec.kind === "paragraph") scope.lastIslandHints.set(island, hint)
           }

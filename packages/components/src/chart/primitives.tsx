@@ -13,6 +13,7 @@ import {
   ChartRootContext, ChartSubplotContext, useChartRoot, useChartSubplot, useOptionalChartSubplot,
   type ChartHoverState, type ChartPlotClickEvent, type ChartPointSample, type ChartRootContextValue,
   type ChartSeriesMeta, type ChartSeriesSampler, type ChartSubplotContextValue, type ChartSubplotSnapshot,
+  type ChartYAxisSide,
 } from "./context"
 import {
   lowerBound, prepareChartWindow, resolveXDomain, resolveYDomain,
@@ -366,6 +367,12 @@ export interface ChartSubplotProps {
   readonly defaultYDomain?: ChartDomain
   /** Y-axis scale configuration (`linear`, `log`, `band`). */
   readonly yScale?: ChartScaleOptions
+  /** Controlled independent right Y-axis domain `[min, max]`. */
+  readonly rightYDomain?: ChartDomain
+  /** Initial uncontrolled independent right Y-axis domain. */
+  readonly defaultRightYDomain?: ChartDomain
+  /** Right Y-axis scale configuration (`linear`, `log`, `band`). */
+  readonly rightYScale?: ChartScaleOptions
   /** Relative vertical flex weight among sibling subplots (default `1`). */
   readonly weight?: number
   /** Fixed subplot height in CSS px (overrides `weight`). */
@@ -382,6 +389,8 @@ export interface ChartSubplotProps {
   readonly zoom?: boolean
   /** Reset X domain to `xBounds` on double-click (default `true`). */
   readonly doubleClickReset?: boolean
+  /** Enable keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `+`/`-`, `0`, `Escape`). Defaults to `true`. */
+  readonly keyboard?: boolean
   /** Enable plot background fill/border chrome (default `true`). */
   readonly framed?: boolean
   /** Optional accessibility description for the subplot plot area. */
@@ -401,7 +410,9 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
   const [plotSize, setPlotSize] = createSignal<Readonly<Size>>({ width: 0, height: 0 })
   const [autoYDomain, setAutoYDomain] = createSignal<ChartDomain>([0, 1])
   const [internalYDomain, setInternalYDomain] = createSignal<ChartDomain | undefined>(props.defaultYDomain)
+  const [internalRightYDomain, setInternalRightYDomain] = createSignal<ChartDomain | undefined>(props.defaultRightYDomain)
   const [domainRevision, setDomainRevision] = createSignal(0)
+  const [rightDomainRevision, setRightDomainRevision] = createSignal(0)
   const [samplerRevision, setSamplerRevision] = createSignal(0)
   const [seriesSource, setSeriesSource] = createSignal<{
     readonly x?: ChartColumn
@@ -409,6 +420,7 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
   }>({ series: [] })
 
   const domainContributions = new Map<string, ChartDomain>()
+  const rightDomainContributions = new Map<string, ChartDomain>()
   const samplers = new Map<string, ChartSeriesSampler>()
   const plotClickListeners = new Map<string, (event: ChartPlotClickEvent) => void>()
 
@@ -418,28 +430,59 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
   let lastDownAt = 0
   let plotBounds = { x: 0, y: 0, width: 0, height: 0 }
 
-  const combinedAutoYDomain = createMemo<ChartDomain>(() => {
-    domainRevision()
-    if (domainContributions.size === 0) return autoYDomain()
+  const combineDomains = (map: Map<string, ChartDomain>, fallback: ChartDomain): ChartDomain => {
+    if (map.size === 0) return fallback
     let lo = Infinity
     let hi = -Infinity
-    for (const d of domainContributions.values()) {
+    for (const d of map.values()) {
       const a = Math.min(d[0], d[1])
       const b = Math.max(d[0], d[1])
       if (Number.isFinite(a) && a < lo) lo = a
       if (Number.isFinite(b) && b > hi) hi = b
     }
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return autoYDomain()
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return fallback
     return hi > lo ? [lo, hi] : [lo - 1, hi + 1]
+  }
+
+  const combinedAutoYDomain = createMemo<ChartDomain>(() => {
+    domainRevision()
+    return combineDomains(domainContributions, autoYDomain())
+  })
+
+  const combinedAutoRightYDomain = createMemo<ChartDomain>(() => {
+    rightDomainRevision()
+    return combineDomains(rightDomainContributions, [0, 1])
   })
 
   const xCol = () => props.x ?? root.x()
   const yDomain = (): ChartDomain => props.yDomain ?? internalYDomain() ?? combinedAutoYDomain()
   const yScaleOptions = (): ChartScaleOptions => props.yScale ?? { kind: "linear" }
 
+  const hasRightYAxis = (): boolean => {
+    rightDomainRevision()
+    return (
+      props.rightYDomain !== undefined ||
+      internalRightYDomain() !== undefined ||
+      props.rightYScale !== undefined ||
+      rightDomainContributions.size > 0
+    )
+  }
+  const rightYDomain = (): ChartDomain =>
+    hasRightYAxis()
+      ? (props.rightYDomain ?? internalRightYDomain() ?? combinedAutoRightYDomain())
+      : yDomain()
+  const rightYScaleOptions = (): ChartScaleOptions =>
+    props.rightYScale ?? (hasRightYAxis() ? { kind: "linear" } : yScaleOptions())
+
+  const yDomainForAxis = (axis: ChartYAxisSide = "left"): ChartDomain =>
+    axis === "right" ? rightYDomain() : yDomain()
+  const yScaleOptionsForAxis = (axis: ChartYAxisSide = "left"): ChartScaleOptions =>
+    axis === "right" ? rightYScaleOptions() : yScaleOptions()
+
   const xScaleForWidth = (width: number): ChartScale => root.xScaleForWidth(width)
-  const yScaleForHeight = (height: number): ChartScale =>
-    createChartScale(yDomain(), [Math.max(0, height), 0], yScaleOptions())
+  const yScaleForHeight = (height: number, axis: ChartYAxisSide = "left"): ChartScale =>
+    createChartScale(yDomainForAxis(axis), [Math.max(0, height), 0], yScaleOptionsForAxis(axis))
+  const rightYScaleForHeight = (height: number): ChartScale => yScaleForHeight(height, "right")
 
   const xScale = createMemo(() => xScaleForWidth(plotSize().width))
   const yScale = createMemo(() => yScaleForHeight(plotSize().height))
@@ -507,18 +550,34 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
     setAutoYDomain: next => {
       if (!sameDomain(autoYDomain(), next)) setAutoYDomain(next)
     },
-    registerDomainContribution(key, domain) {
+    rightYDomain,
+    setRightYDomain: next => {
+      if (props.rightYDomain === undefined) setInternalRightYDomain(next)
+    },
+    hasRightYAxis,
+    yDomainForAxis,
+    registerDomainContribution(key, domain, axis = "left") {
+      const target = axis === "right" ? rightDomainContributions : domainContributions
+      const other = axis === "right" ? domainContributions : rightDomainContributions
+      const bumpTarget = axis === "right"
+        ? () => setRightDomainRevision(v => v + 1)
+        : () => setDomainRevision(v => v + 1)
+      const bumpOther = axis === "right"
+        ? () => setDomainRevision(v => v + 1)
+        : () => setRightDomainRevision(v => v + 1)
+
+      if (other.delete(key)) bumpOther()
       if (domain) {
-        const prev = domainContributions.get(key)
+        const prev = target.get(key)
         if (!sameDomain(prev, domain)) {
-          domainContributions.set(key, domain)
-          setDomainRevision(v => v + 1)
+          target.set(key, domain)
+          bumpTarget()
         }
-      } else if (domainContributions.delete(key)) {
-        setDomainRevision(v => v + 1)
+      } else if (target.delete(key)) {
+        bumpTarget()
       }
       return () => {
-        if (domainContributions.delete(key)) setDomainRevision(v => v + 1)
+        if (target.delete(key)) bumpTarget()
       }
     },
     registerSampler(key, sampler) {
@@ -535,11 +594,14 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
       }
     },
     yScaleOptions,
+    rightYScaleOptions,
+    yScaleOptionsForAxis,
     plotSize,
     xScale,
     yScale,
     xScaleForWidth,
     yScaleForHeight,
+    rightYScaleForHeight,
     setSeriesSnapshot: (x, series) => setSeriesSource({ x, series }),
   }
 
@@ -663,6 +725,89 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
     return { x: event.deltaX, y: event.deltaY }
   }
 
+  function handlePlotKeyDown(event: KeyInputEvent): void {
+    if (props.keyboard === false) return
+    const width = Math.max(1, plotBounds.width > 0 ? plotBounds.width : plotSize().width)
+    const height = Math.max(1, plotBounds.height > 0 ? plotBounds.height : plotSize().height)
+    const xs = xScaleForWidth(width)
+    const currentHover = root.hover()
+    const col = xCol()
+
+    const publishAtDataX = (dataX: number, idx?: number): void => {
+      const px = Math.max(0, Math.min(width, xs.toRange(dataX)))
+      const py = currentHover && currentHover.activePaneId === paneId
+        ? Math.max(0, Math.min(height, currentHover.plotY))
+        : height * 0.5
+      root.setHover({
+        dataX,
+        activePaneId: paneId,
+        paneDataY: yScaleForHeight(height).toDomain(py),
+        plotX: px,
+        plotY: py,
+        sampleIndex: idx ?? nearestIndexIn(col, dataX),
+      })
+    }
+
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault()
+      const dir = event.key === "ArrowRight" ? 1 : -1
+      const stepCount = event.shiftKey ? 10 : 1
+      if (col && col.length > 0) {
+        const curIdx = currentHover && currentHover.sampleIndex >= 0
+          ? currentHover.sampleIndex
+          : (dir > 0 ? -1 : col.length)
+        const nextIdx = Math.max(0, Math.min(col.length - 1, curIdx + dir * stepCount))
+        publishAtDataX(col[nextIdx]!, nextIdx)
+      } else {
+        const [d0, d1] = root.xDomain()
+        const step = xs.kind === "band" ? stepCount : (d1 - d0) * (event.shiftKey ? 0.15 : 0.05)
+        const base = currentHover ? currentHover.dataX : (dir > 0 ? d0 : d1)
+        const maxBound = xs.kind === "band" ? Math.max(d0, d1 - 1) : d1
+        const nextX = Math.max(d0, Math.min(maxBound, base + dir * step))
+        publishAtDataX(nextX)
+      }
+      return
+    }
+
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault()
+      if (col && col.length > 0) {
+        const idx = event.key === "Home" ? 0 : col.length - 1
+        publishAtDataX(col[idx]!, idx)
+      } else {
+        const [d0, d1] = root.xDomain()
+        const target = event.key === "Home" ? d0 : (xs.kind === "band" ? Math.max(d0, d1 - 1) : d1)
+        publishAtDataX(target)
+      }
+      return
+    }
+
+    if (event.key === "+" || event.key === "=" || event.key === "-" || event.key === "_") {
+      if (props.zoom === false) return
+      event.preventDefault()
+      const factor = event.key === "+" || event.key === "=" ? 1.25 : 0.8
+      const anchorPx = currentHover ? Math.max(0, Math.min(width, currentHover.plotX)) : width * 0.5
+      const next = xs.zoomAt(factor, anchorPx, root.xZoomOptions())
+      if (!sameDomain(root.xDomain(), next)) root.setXDomain(next)
+      return
+    }
+
+    if (event.key === "0") {
+      if (props.pan === false && props.zoom === false) return
+      event.preventDefault()
+      const bounds = root.xBounds()
+      if (bounds) root.setXDomain(bounds)
+      return
+    }
+
+    if (event.key === "Escape") {
+      if (root.hover() !== undefined) {
+        event.preventDefault()
+        root.setHover(undefined)
+      }
+    }
+  }
+
   return (
     <ChartSubplotContext.Provider value={subplotContext}>
       <Layout
@@ -707,11 +852,13 @@ export function ChartSubplot(props: ChartSubplotProps): Child {
           </Row>
         </Show>
 
-        {/* Base plot backdrop + pan/zoom/hover interaction surface */}
+        {/* Base plot backdrop + pan/zoom/hover/keyboard interaction surface */}
         <Rect
           layoutRole="plot"
           cursor={props.pan !== false ? "grab" : "default"}
+          tabIndex={props.keyboard !== false ? 0 : undefined}
           accessibility={props.accessibility}
+          onKeyDown={handlePlotKeyDown}
           class={chartSubplotPlotVariants({
             framed: props.framed !== false,
             class: props.class,
@@ -743,6 +890,8 @@ export interface ChartSeriesLayerProps {
   readonly series: readonly ChartSeries[]
   /** Optional display labels keyed by `series.id` for `<ChartLegend>` and `<ChartTooltip>`. */
   readonly labels?: Readonly<Record<string, string>>
+  /** Target Y-axis (`"left"` or `"right"`). Defaults to `"left"`. */
+  readonly yAxis?: ChartYAxisSide
   /** Viewport reduction strategy (default `"auto"`). */
   readonly reduction?: ChartReductionMode | ChartReductionOptions
 }
@@ -751,6 +900,7 @@ export function ChartSeriesLayer(props: ChartSeriesLayerProps): Child {
   const root = useChartRoot()
   const subplot = useChartSubplot()
   const ownerKey = `series-${nextChartId++}`
+  const axis = (): ChartYAxisSide => props.yAxis ?? "left"
 
   const resolvedX = () => props.x ?? subplot.x() ?? new Float64Array(0)
 
@@ -780,7 +930,7 @@ export function ChartSeriesLayer(props: ChartSeriesLayerProps): Child {
     const domain = x.length > 0 && visible.length > 0
       ? resolveYDomain(visible, prepareChartWindow(x, root.xDomain()).slice)
       : undefined
-    const unregisterDomain = subplot.registerDomainContribution(ownerKey, domain)
+    const unregisterDomain = subplot.registerDomainContribution(ownerKey, domain, axis())
     onCleanup(unregisterDomain)
   })
 
@@ -792,24 +942,48 @@ export function ChartSeriesLayer(props: ChartSeriesLayerProps): Child {
       const idx = nearestIndexIn(x, dataX)
       if (idx < 0 || idx >= x.length) return []
       const metas = root.seriesList()
+      const activeAxis = axis()
       const out: ChartPointSample[] = []
       for (let i = 0; i < visible.length; i++) {
         const s = visible[i]!
-        if (s.kind !== "line") continue
-        const v = s.y[idx]
-        if (v === undefined || !Number.isFinite(v)) continue
         const seriesId = s.id ?? `${subplot.id}-series-${i}`
         const meta = metas.find(m => m.id === seriesId)
-        out.push({
-          paneId: subplot.id,
-          paneTitle: subplot.title(),
-          seriesId,
-          label: props.labels?.[seriesId] ?? meta?.label ?? seriesId,
-          color: s.color,
-          value: v,
-          snapX: x[idx],
-          snapY: v,
-        })
+        const label = props.labels?.[seriesId] ?? meta?.label ?? seriesId
+        if (s.kind === "line") {
+          const v = s.y[idx]
+          if (v === undefined || !Number.isFinite(v)) continue
+          out.push({
+            paneId: subplot.id,
+            paneTitle: subplot.title(),
+            seriesId,
+            label,
+            color: s.color,
+            value: v,
+            snapX: x[idx],
+            snapY: v,
+            yAxis: activeAxis,
+          })
+        } else if (s.kind === "band") {
+          const lo = s.yMin[idx]
+          const hi = s.yMax[idx]
+          if (lo === undefined || hi === undefined || !Number.isFinite(lo) || !Number.isFinite(hi)) continue
+          const minVal = Math.min(lo, hi)
+          const maxVal = Math.max(lo, hi)
+          const midVal = (minVal + maxVal) * 0.5
+          out.push({
+            paneId: subplot.id,
+            paneTitle: subplot.title(),
+            seriesId,
+            label,
+            color: s.color,
+            value: midVal,
+            range: [minVal, maxVal],
+            formatted: `${minVal.toFixed(2)} – ${maxVal.toFixed(2)}`,
+            snapX: x[idx],
+            snapY: midVal,
+            yAxis: activeAxis,
+          })
+        }
       }
       return out
     })
@@ -822,7 +996,9 @@ export function ChartSeriesLayer(props: ChartSeriesLayerProps): Child {
       x={resolvedX()}
       series={visibleSeries()}
       xDomain={root.xDomain()}
-      yDomain={subplot.yDomain()}
+      yDomain={subplot.yDomainForAxis(axis())}
+      xScale={root.xScaleOptions()}
+      yScale={subplot.yScaleOptionsForAxis(axis())}
       inset={0}
       reduction={props.reduction}
       pointerEvents="none"
@@ -843,6 +1019,8 @@ export interface ChartGridProps {
   readonly yTicks?: number
   /** Target vertical tick count (default `6`). */
   readonly xTicks?: number
+  /** Which Y-axis scale drives horizontal grid lines (default `"left"`). */
+  readonly yAxis?: ChartYAxisSide
   /** Grid stroke color (default `"border"`). */
   readonly color?: PaintColor
   /** Grid opacity multiplier (default `0.55`). */
@@ -863,7 +1041,7 @@ export function ChartGrid(props: ChartGridProps = {}): Child {
         if (w <= 0 || h <= 0) return
         const stroke = withAlpha(canvas.resolveColor(props.color ?? "border"), props.opacity ?? 0.55)
         if (props.horizontal !== false) {
-          const ys = subplot.yScaleForHeight(h)
+          const ys = subplot.yScaleForHeight(h, props.yAxis ?? "left")
           const ticks = ys.ticks(props.yTicks ?? 4)
           for (let i = 0; i < ticks.length; i++) {
             const py = Math.round(ys.toRange(ticks[i]!))
@@ -889,6 +1067,8 @@ export function ChartGrid(props: ChartGridProps = {}): Child {
 
 export interface ChartYAxisProps {
   readonly side?: "left" | "right"
+  /** Optional axis title drawn rotated along the outer edge of the Y gutter. */
+  readonly label?: string
   /** Target number of ticks (default `4`). */
   readonly tickCount?: number
   /** Optional custom tick label formatter. */
@@ -905,10 +1085,10 @@ export function ChartYAxis(props: ChartYAxisProps = {}): Child {
   const root = useChartRoot()
   const subplot = useChartSubplot()
   const axisKey = `yaxis-${subplot.id}-${nextChartId++}`
-  const side = () => props.side ?? "left"
+  const side = (): ChartYAxisSide => props.side ?? "left"
 
   const domainScale = createMemo(() =>
-    createChartScale(subplot.yDomain(), [100, 0], subplot.yScaleOptions()),
+    createChartScale(subplot.yDomainForAxis(side()), [100, 0], subplot.yScaleOptionsForAxis(side())),
   )
 
   const computedTicks = createMemo(() => domainScale().ticks(props.tickCount ?? 4))
@@ -918,9 +1098,10 @@ export function ChartYAxis(props: ChartYAxisProps = {}): Child {
 
   createEffect(() => {
     const activeSide = side()
+    const titleExtra = props.label ? 16 : 0
     const desired = props.width !== undefined
       ? props.width
-      : estimateAxisGutterWidth(computedTicks(), formatValue, props.minWidth ?? 42)
+      : estimateAxisGutterWidth(computedTicks(), formatValue, props.minWidth ?? 42) + titleExtra
     root.setGutter(axisKey, activeSide, desired)
     onCleanup(() => root.removeGutter(axisKey, activeSide))
   })
@@ -934,12 +1115,15 @@ export function ChartYAxis(props: ChartYAxisProps = {}): Child {
         const w = size.width
         const h = size.height
         if (w <= 0 || h <= 0) return
-        const ys = subplot.yScaleForHeight(h)
+        const activeSide = side()
+        const ys = subplot.yScaleForHeight(h, activeSide)
         const ticks = ys.ticks(props.tickCount ?? 4)
         const ink = props.color ?? "mutedText"
         const tickColor = canvas.resolveColor("border")
         const font = props.font ?? "500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace"
-        const isRight = side() === "right"
+        const isRight = activeSide === "right"
+        const titleInset = props.label ? 15 : 0
+        const availW = Math.max(8, w - 10 - titleInset)
         for (let i = 0; i < ticks.length; i++) {
           const val = ticks[i]!
           const py = ys.toRange(val)
@@ -949,11 +1133,22 @@ export function ChartYAxis(props: ChartYAxisProps = {}): Child {
           const label = props.format ? props.format(val) : ys.formatTick(val)
           if (isRight) {
             canvas.fillRect(0, tickY, 4, 1, tickColor)
-            canvas.fillText(label, 8, textY, { font, color: ink, align: "start", lineHeight: 12, maxWidth: Math.max(8, w - 10), overflow: "ellipsis" })
+            canvas.fillText(label, 8, textY, { font, color: ink, align: "start", lineHeight: 12, maxWidth: availW, overflow: "ellipsis" })
           } else {
             canvas.fillRect(w - 4, tickY, 4, 1, tickColor)
-            canvas.fillText(label, w - 8, textY, { font, color: ink, align: "end", lineHeight: 12, maxWidth: Math.max(8, w - 10), overflow: "ellipsis" })
+            canvas.fillText(label, w - 8, textY, { font, color: ink, align: "end", lineHeight: 12, maxWidth: availW, overflow: "ellipsis" })
           }
+        }
+        if (props.label && h >= 28) {
+          canvas.fillText(props.label, isRight ? w - 8 : 8, h * 0.5 - 6, {
+            font: "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif",
+            color: ink,
+            align: "center",
+            lineHeight: 12,
+            maxWidth: Math.max(24, h - 8),
+            overflow: "ellipsis",
+            rotation: isRight ? Math.PI * 0.5 : -Math.PI * 0.5,
+          })
         }
       }}
     />
@@ -966,8 +1161,12 @@ export function ChartYAxis(props: ChartYAxisProps = {}): Child {
 
 export interface ChartXAxisProps {
   readonly position?: "bottom" | "top"
+  /** Optional centered axis title rendered below/above the tick labels. */
+  readonly label?: string
   /** Target number of ticks (default `6`). */
   readonly tickCount?: number
+  /** Minimum horizontal gap in CSS px between adjacent tick labels before thinning (default `8`). */
+  readonly minTickGap?: number
   /** Optional custom tick label formatter. */
   readonly format?: (value: number) => string
   readonly height?: number
@@ -979,7 +1178,7 @@ export function ChartXAxis(props: ChartXAxisProps = {}): Child {
   const root = useChartRoot()
   const subplot = useOptionalChartSubplot()
   const position = () => props.position ?? "bottom"
-  const axisHeight = () => props.height ?? 24
+  const axisHeight = () => props.height ?? (props.label ? 38 : 24)
 
   return (
     <Rect
@@ -989,7 +1188,7 @@ export function ChartXAxis(props: ChartXAxisProps = {}): Child {
       pointerEvents="none"
       accessibility={false}
       draw={(canvas, size) => {
-        // Inside a subplot, SubnetFrameLayout already places us at [gutterLeft, plotWidth].
+        // Inside a subplot, SubplotFrameLayout already places us at [gutterLeft, plotWidth].
         // At ChartRoot level, we span full width and offset drawing by [gutterLeft, gutterRight] to align identically.
         const offsetX = subplot ? 0 : root.gutterLeft()
         const rightPad = subplot ? 0 : root.gutterRight()
@@ -1002,6 +1201,8 @@ export function ChartXAxis(props: ChartXAxisProps = {}): Child {
         const tickColor = canvas.resolveColor("border")
         const font = props.font ?? "500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace"
         const isTop = position() === "top"
+        const minGap = Math.max(2, props.minTickGap ?? 8)
+        let lastRight = -Infinity
 
         for (let i = 0; i < ticks.length; i++) {
           const val = ticks[i]!
@@ -1010,6 +1211,13 @@ export function ChartXAxis(props: ChartXAxisProps = {}): Child {
           const drawX = offsetX + px
           const label = props.format ? props.format(val) : xs.formatTick(val)
           const align = px < 22 ? "start" : px > plotW - 22 ? "end" : "center"
+          const measured = canvas.text.measureText(font, label)
+          const labelW = Number.isFinite(measured) && measured > 0 ? measured : label.length * 6.5
+          const leftEdge = align === "start" ? drawX : align === "end" ? drawX - labelW : drawX - labelW * 0.5
+          const rightEdge = leftEdge + labelW
+          if (leftEdge < lastRight + minGap) continue
+          lastRight = rightEdge
+
           if (isTop) {
             canvas.fillRect(Math.round(drawX), h - 4, 1, 4, tickColor)
             canvas.fillText(label, drawX, Math.max(0, h - 18), { font, color: ink, align, lineHeight: 12 })
@@ -1017,6 +1225,17 @@ export function ChartXAxis(props: ChartXAxisProps = {}): Child {
             canvas.fillRect(Math.round(drawX), 0, 1, 4, tickColor)
             canvas.fillText(label, drawX, 7, { font, color: ink, align, lineHeight: 12 })
           }
+        }
+
+        if (props.label) {
+          canvas.fillText(props.label, offsetX + plotW * 0.5, isTop ? 2 : Math.max(20, h - 15), {
+            font: "600 10.5px -apple-system, BlinkMacSystemFont, sans-serif",
+            color: ink,
+            align: "center",
+            lineHeight: 13,
+            maxWidth: Math.max(24, plotW - 8),
+            overflow: "ellipsis",
+          })
         }
       }}
     />
@@ -1610,15 +1829,36 @@ export function ChartCrosshair(props: ChartCrosshairProps = {}): Child {
           const snapshot = root.subplots().find(p => p.id === subplot.id)
           if (!snapshot) return
           const samples = snapshot.sampleAt(hover.dataX, hover.paneDataY, hover.activePaneId === subplot.id)
+          const surface = canvas.resolveColor("surface")
           for (let i = 0; i < samples.length; i++) {
             const sample = samples[i]!
-            if (sample.snapX === undefined || sample.snapY === undefined) continue
+            if (sample.snapX === undefined) continue
             const sx = xs.toRange(sample.snapX)
-            const sy = ys.toRange(sample.snapY)
-            if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue
-            if (sx < -6 || sx > size.width + 6 || sy < -6 || sy > size.height + 6) continue
+            if (!Number.isFinite(sx) || sx < -6 || sx > size.width + 6) continue
+            const sampleYs = subplot.yScaleForHeight(size.height, sample.yAxis ?? "left")
             const fill = canvas.resolveColor(sample.color)
-            canvas.fillRect(sx - 4.5, sy - 4.5, 9, 9, canvas.resolveColor("surface"), 4.5)
+            if (sample.range) {
+              const syLo = sampleYs.toRange(sample.range[0])
+              const syHi = sampleYs.toRange(sample.range[1])
+              if (Number.isFinite(syLo) && Number.isFinite(syHi)) {
+                const top = Math.min(syLo, syHi)
+                const bot = Math.max(syLo, syHi)
+                canvas.fillRect(sx - 1, top, 2, Math.max(1, bot - top), withAlpha(fill, 0.55))
+                if (syLo >= -6 && syLo <= size.height + 6) {
+                  canvas.fillRect(sx - 3.5, syLo - 3.5, 7, 7, surface, 3.5)
+                  canvas.fillRect(sx - 2.25, syLo - 2.25, 4.5, 4.5, fill, 2.25)
+                }
+                if (syHi >= -6 && syHi <= size.height + 6) {
+                  canvas.fillRect(sx - 3.5, syHi - 3.5, 7, 7, surface, 3.5)
+                  canvas.fillRect(sx - 2.25, syHi - 2.25, 4.5, 4.5, fill, 2.25)
+                }
+              }
+              continue
+            }
+            if (sample.snapY === undefined) continue
+            const sy = sampleYs.toRange(sample.snapY)
+            if (!Number.isFinite(sy) || sy < -6 || sy > size.height + 6) continue
+            canvas.fillRect(sx - 4.5, sy - 4.5, 9, 9, surface, 4.5)
             canvas.fillRect(sx - 3, sy - 3, 6, 6, fill, 3)
           }
         }
@@ -1730,7 +1970,13 @@ export function ChartTooltip(props: ChartTooltipProps = {}): Child {
                             class={chartTooltipLabelVariants()}
                           />
                           <Text
-                            text={props.formatY ? props.formatY(sample.value, sample) : (sample.formatted ?? sample.value.toFixed(2))}
+                            text={
+                              props.formatY
+                                ? (sample.range
+                                  ? `${props.formatY(sample.range[0], sample)} – ${props.formatY(sample.range[1], sample)}`
+                                  : props.formatY(sample.value, sample))
+                                : (sample.formatted ?? sample.value.toFixed(2))
+                            }
                             class={chartTooltipValueVariants()}
                           />
                         </Row>

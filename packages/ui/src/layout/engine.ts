@@ -16,6 +16,7 @@ import {
 import type { SharedSceneBackend } from "../runtime/shared-scene-bridge"
 import { layoutChildren, type HostNode, type OverlayNode } from "../runtime/tree-nodes"
 import { containerPaints, dimension, isContainer, type NumberSource, type Size } from "../runtime/views"
+import { prepareParagraph } from "../text/inline-box"
 import type { TextLayoutEngine } from "../text/layout"
 
 /**
@@ -24,11 +25,13 @@ import type { TextLayoutEngine } from "../text/layout"
 export class LayoutCache {
   epoch = 1
   private revision?: number
+  private hasValid = false
   /** Set while a pass runs, so an invalidation from inside layout cannot be overwritten by the pass itself. */
   running = false
 
   invalidateAll(): void {
     this.epoch++
+    this.hasValid = false
   }
 
   invalidate(target: HostNode | OverlayNode): void {
@@ -36,6 +39,7 @@ export class LayoutCache {
       this.epoch++
       return
     }
+    if (!this.hasValid) return
     if (target.kind === "overlay") {
       for (const node of [target.root, target.panel, target.backdrop]) this.invalidate(node)
       return
@@ -51,6 +55,7 @@ export class LayoutCache {
       this.revision = revision
       this.epoch++
     }
+    this.hasValid = true
     return this.epoch
   }
 }
@@ -199,7 +204,7 @@ export function createLayout(
       node.textCache = text.prepareText(node.textCache, spec.props, revision)
       width = node.textCache.idealWidth
     } else if (spec.kind === "paragraph") {
-      node.paragraphCache = text.prepareParagraph(node.paragraphCache, spec.props, revision)
+      node.paragraphCache = prepareParagraph(text, node.paragraphCache, spec.props, revision)
       const measureInset = spec.props.measureInsetLeft
       if (measureInset) {
         const inset = node.paragraphInset ??= { preferred: 0, left: 0 }

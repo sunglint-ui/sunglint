@@ -1,8 +1,14 @@
-import type { MarkdownDocument } from "@sunglint/components/markdown/parser"
+import type { MarkdownBlock, MarkdownDocument, MarkdownInline, MarkdownMathBlock } from "@sunglint/components/markdown/parser"
+import { splitAutolinksInText } from "./autolinks"
 
-type Block = MarkdownDocument["children"][number]
+/**
+ * A line scanner for the large files this example opens. It covers the Markdown the example draws, not all of
+ * CommonMark: `parseMarkdown` is the exact parser.
+ */
+
+type Block = MarkdownBlock
 type ParagraphBlock = Extract<Block, { type: "paragraph" }>
-type Inline = ParagraphBlock["children"][number]
+type Inline = MarkdownInline
 type HeadingBlock = Extract<Block, { type: "heading" }>
 type CodeBlock = Extract<Block, { type: "code" }>
 type BlockquoteBlock = Extract<Block, { type: "blockquote" }>
@@ -29,7 +35,7 @@ function makePos(startLine: number, startOffset: number, endLine: number, endOff
   }
 }
 
-function scanLines(source: string, baseOffset: number, baseLine: number): LineInfo[] {
+function scanLines(source: string, baseLine: number): LineInfo[] {
   const lines: LineInfo[] = []
   const len = source.length
   let pos = 0
@@ -45,7 +51,6 @@ function scanLines(source: string, baseOffset: number, baseLine: number): LineIn
     lines.push({ start: pos, end, next: nl + 1, lineNum: lineNum++ })
     pos = nl + 1
   }
-  void baseOffset
   return lines
 }
 
@@ -57,6 +62,10 @@ function skipSpaces(source: string, from: number, end: number, max = Infinity): 
     count++
   }
   return i
+}
+
+function indentOf(source: string, start: number, end: number): number {
+  return skipSpaces(source, start, end) - start
 }
 
 function isBlankRange(source: string, start: number, end: number): boolean {
@@ -107,6 +116,41 @@ function isFenceClose(source: string, start: number, end: number, char: number, 
   const p = skipSpaces(source, start, end, 3)
   let i = p
   while (i < end && source.charCodeAt(i) === char) i++
+  if (i - p < minLen) return false
+  for (let j = i; j < end; j++) {
+    const c = source.charCodeAt(j)
+    if (c !== 32 && c !== 9) return false
+  }
+  return true
+}
+
+function matchMathFenceOpen(
+  source: string,
+  start: number,
+  end: number,
+): { len: number; contentStart: number; singleLineEnd: number; indent: number } | null {
+  const p = skipSpaces(source, start, end, 3)
+  if (p + 1 >= end || source.charCodeAt(p) !== 36) return null // $
+  let i = p
+  while (i < end && source.charCodeAt(i) === 36) i++
+  const len = i - p
+  if (len < 2) return null
+  const contentStart = i
+  // Check for single-line `$$ ... $$` (trailing spaces allowed).
+  let trailEnd = end
+  while (trailEnd > contentStart && (source.charCodeAt(trailEnd - 1) === 32 || source.charCodeAt(trailEnd - 1) === 9)) {
+    trailEnd--
+  }
+  let closeStart = trailEnd
+  while (closeStart > contentStart && source.charCodeAt(closeStart - 1) === 36) closeStart--
+  const singleLineEnd = trailEnd - closeStart >= len && closeStart > contentStart ? closeStart : -1
+  return { len, contentStart, singleLineEnd, indent: p - start }
+}
+
+function isMathFenceClose(source: string, start: number, end: number, minLen: number): boolean {
+  const p = skipSpaces(source, start, end, 3)
+  let i = p
+  while (i < end && source.charCodeAt(i) === 36) i++
   if (i - p < minLen) return false
   for (let j = i; j < end; j++) {
     const c = source.charCodeAt(j)
@@ -255,6 +299,18 @@ function matchDefinitionLine(line: string): { identifier: string; url: string; t
   return { identifier, url, title }
 }
 
+/** Index of the closing character of every open one, in one pass. Escaped characters do not count. */
+function matchPairs(text: string, open: number, close: number): Map<number, number> {
+  const pairs = new Map<number, number>(), stack: number[] = []
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 92) i++
+    else if (c === open) stack.push(i)
+    else if (c === close && stack.length > 0) pairs.set(stack.pop()!, i)
+  }
+  return pairs
+}
+
 /**
  * Fast O(N) inline parser supporting CommonMark/GFM syntax rendered by `LazyMarkdownView`:
  * inlineCode, strong, emphasis, link, linkReference, image, imageReference, escapes, hard breaks.
@@ -267,20 +323,41 @@ export function parseInlinesFast(text: string): Inline[] {
   let hasSpecial = false
   for (let i = 0; i < len; i++) {
     const c = text.charCodeAt(i)
-    if (c === 96 || c === 42 || c === 95 || c === 91 || c === 33 || c === 92 || c === 10 || c === 60) {
+    if (c === 96 || c === 42 || c === 95 || c === 91 || c === 33 || c === 92 || c === 10 || c === 60 || c === 36 || c === 126) {
       hasSpecial = true
       break
     }
   }
-  if (!hasSpecial) return [{ type: "text", value: text } as Inline]
+  if (!hasSpecial) {
+    const auto = splitAutolinksInText(text)
+    return auto ?? [{ type: "text", value: text } as Inline]
+  }
 
   const out: Inline[] = []
   let plainStart = 0
   let i = 0
+  // A delimiter without an end further on has none for later openers either, so each kind is searched for once.
+  const unclosed = new Set<string>()
+  let brackets: Map<number, number> | undefined
+  let parens: Map<number, number> | undefined
 
   const flushPlain = (end: number) => {
     if (end <= plainStart) return
     const slice = text.slice(plainStart, end)
+    const auto = splitAutolinksInText(slice)
+    if (auto) {
+      for (let k = 0; k < auto.length; k++) {
+        const part = auto[k]
+        const last = out.length > 0 ? out[out.length - 1] : undefined
+        if (part.type === "text" && last && last.type === "text") {
+          ;(last as { value: string }).value += part.value
+        } else {
+          out.push(part)
+        }
+      }
+      plainStart = end
+      return
+    }
     const last = out.length > 0 ? out[out.length - 1] : undefined
     if (last && last.type === "text") {
       ;(last as { value: string }).value += slice
@@ -368,15 +445,102 @@ export function parseInlinesFast(text: string): Inline[] {
       continue
     }
 
+    // Inline math ($...$ or $$...$$)
+    if (c === 36) {
+      let openLen = 1
+      while (i + openLen < len && text.charCodeAt(i + openLen) === 36) openLen++
+      if (openLen <= 2) {
+        const startContent = i + openLen
+        const firstCh = startContent < len ? text.charCodeAt(startContent) : -1
+        const validOpen = firstCh !== -1 && (openLen === 2 || (firstCh !== 32 && firstCh !== 9 && firstCh !== 10 && firstCh !== 13))
+        if (validOpen) {
+          let j = startContent
+          let closeIdx = -1
+          while (j < len) {
+            const ch = text.charCodeAt(j)
+            if (ch === 92 && j + 1 < len) {
+              j += 2
+              continue
+            }
+            if (ch === 36) {
+              let run = 0
+              while (j + run < len && text.charCodeAt(j + run) === 36) run++
+              if (run === openLen) {
+                const prevCh = text.charCodeAt(j - 1)
+                const afterCh = j + run < len ? text.charCodeAt(j + run) : -1
+                if (openLen === 1 && (prevCh === 32 || prevCh === 9 || prevCh === 10 || prevCh === 13)) {
+                  // Unescaped `$` preceded by whitespace aborts candidate single-dollar math span.
+                  break
+                }
+                const validClose = openLen === 2 || !(afterCh >= 48 && afterCh <= 57)
+                if (validClose && j > startContent) {
+                  closeIdx = j
+                  break
+                }
+              }
+              j += run
+              continue
+            }
+            j++
+          }
+          if (closeIdx !== -1) {
+            flushPlain(i)
+            const val = text.slice(startContent, closeIdx).replace(/\r?\n/g, " ").trim()
+            out.push({ type: "inlineMath", value: val } as Inline)
+            i = closeIdx + openLen
+            plainStart = i
+            continue
+          }
+        }
+      }
+      i += openLen
+      continue
+    }
+
+    // GFM Strikethrough (~~...~~)
+    if (c === 126 && i + 1 < len && text.charCodeAt(i + 1) === 126 && (i + 2 >= len || text.charCodeAt(i + 2) !== 126)) {
+      if (!unclosed.has("~~") && i + 2 < len && text.charCodeAt(i + 2) !== 32 && text.charCodeAt(i + 2) !== 9) {
+        let search = i + 2
+        let close = -1
+        while (search < len) {
+          const idx = text.indexOf("~~", search)
+          if (idx === -1) break
+          const nextIsTilde = idx + 2 < len && text.charCodeAt(idx + 2) === 126
+          const prevCh = text.charCodeAt(idx - 1)
+          if (!nextIsTilde && prevCh !== 32 && prevCh !== 9 && prevCh !== 126 && idx > i + 2) {
+            close = idx
+            break
+          }
+          search = idx + 2
+        }
+        if (close !== -1) {
+          flushPlain(i)
+          out.push({ type: "delete", children: parseInlinesFast(text.slice(i + 2, close)) } as Inline)
+          i = close + 2
+          plainStart = i
+          continue
+        }
+        unclosed.add("~~")
+      }
+      i += 2
+      continue
+    }
+
     // Strong (** or __) / Emphasis (* or _)
     if (c === 42 || c === 95) {
       const isDouble = i + 1 < len && text.charCodeAt(i + 1) === c
       if (isDouble) {
         const delim = c === 42 ? "**" : "__"
-        const close = text.indexOf(delim, i + 2)
+        let close = unclosed.has(delim) ? -1 : text.indexOf(delim, i + 2)
+        if (close < 0) unclosed.add(delim)
+        // The outer pair of `***` ends the strong text, the inner one ends an emphasis inside it.
+        while (close > i + 2 && text.charCodeAt(close + 2) === c) close++
         if (close > i + 2 && text.charCodeAt(i + 2) !== 32 && text.charCodeAt(close - 1) !== 32) {
           flushPlain(i)
-          out.push({ type: "strong", children: parseInlinesFast(text.slice(i + 2, close)) } as Inline)
+          const inner = text.slice(i + 2, close)
+          out.push((inner.length > 2 && inner.charCodeAt(0) === c && inner.charCodeAt(inner.length - 1) === c
+            ? { type: "emphasis", children: [{ type: "strong", children: parseInlinesFast(inner.slice(1, -1)) }] }
+            : { type: "strong", children: parseInlinesFast(inner) }) as Inline)
           i = close + 2
           plainStart = i
           continue
@@ -384,7 +548,7 @@ export function parseInlinesFast(text: string): Inline[] {
       } else {
         // Avoid triggering `_` inside snake_case identifiers
         const prevIsWord = c === 95 && i > 0 && /[A-Za-z0-9]/.test(text[i - 1])
-        if (!prevIsWord && i + 1 < len && text.charCodeAt(i + 1) !== 32 && text.charCodeAt(i + 1) !== c) {
+        if (!prevIsWord && !unclosed.has(text[i]) && i + 1 < len && text.charCodeAt(i + 1) !== 32 && text.charCodeAt(i + 1) !== c) {
           const chStr = c === 42 ? "*" : "_"
           let search = i + 1
           let close = -1
@@ -406,46 +570,50 @@ export function parseInlinesFast(text: string): Inline[] {
             plainStart = i
             continue
           }
+          unclosed.add(chStr)
         }
       }
       i++
       continue
     }
 
+    // GFM Footnote reference `[^id]` (not followed by `:` or `(`)
+    if (c === 91 && i + 2 < len && text.charCodeAt(i + 1) === 94) {
+      let j = i + 2
+      while (j < len) {
+        const ch = text.charCodeAt(j)
+        if (ch === 93 || ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 91) break
+        j++
+      }
+      if (j > i + 2 && j < len && text.charCodeAt(j) === 93) {
+        const nextAfter = j + 1 < len ? text.charCodeAt(j + 1) : -1
+        if (nextAfter !== 58 && nextAfter !== 40) {
+          const label = text.slice(i + 2, j)
+          flushPlain(i)
+          out.push({
+            type: "footnoteReference",
+            identifier: label.toLowerCase(),
+            label,
+          } as Inline)
+          i = j + 1
+          plainStart = i
+          continue
+        }
+      }
+    }
+
     // Image ![alt](url) or Link [text](url) / [text][ref]
     if (c === 91 || (c === 33 && i + 1 < len && text.charCodeAt(i + 1) === 91)) {
       const isImage = c === 33
       const bracketStart = isImage ? i + 1 : i
-      let depth = 1
-      let j = bracketStart + 1
-      while (j < len && depth > 0) {
-        const ch = text.charCodeAt(j)
-        if (ch === 92 && j + 1 < len) {
-          j += 2
-          continue
-        }
-        if (ch === 91) depth++
-        else if (ch === 93) depth--
-        if (depth > 0) j++
-      }
-      if (depth === 0 && j < len) {
+      const j = (brackets ??= matchPairs(text, 91, 93)).get(bracketStart) ?? -1
+      if (j !== -1) {
         const label = text.slice(bracketStart + 1, j)
         const afterBracket = j + 1
         if (afterBracket < len && text.charCodeAt(afterBracket) === 40) {
           // Inline destination (...)
-          let parenDepth = 1
-          let k = afterBracket + 1
-          while (k < len && parenDepth > 0) {
-            const ch = text.charCodeAt(k)
-            if (ch === 92 && k + 1 < len) {
-              k += 2
-              continue
-            }
-            if (ch === 40) parenDepth++
-            else if (ch === 41) parenDepth--
-            if (parenDepth > 0) k++
-          }
-          if (parenDepth === 0 && k < len) {
+          const k = (parens ??= matchPairs(text, 40, 41)).get(afterBracket) ?? -1
+          if (k !== -1) {
             const rawDest = text.slice(afterBracket + 1, k).trim()
             let url = rawDest
             let title: string | undefined
@@ -500,18 +668,25 @@ export function parseInlinesFast(text: string): Inline[] {
       continue
     }
 
-    // Autolink <https://...> or <mailto:...>
+    // Autolink <https://...> or <mailto:...> or whitelisted inline HTML tag (<br>, <kbd>, <sub>, <sup>, <mark>)
     if (c === 60) {
       const close = text.indexOf(">", i + 1)
-      if (close > i + 4 && close - i < 256) {
+      if (close > i + 1 && close - i < 256) {
         const inner = text.slice(i + 1, close)
-        if (/^(?:https?|mailto):[^\s<>]+$/i.test(inner)) {
+        if (close > i + 4 && /^(?:https?|mailto):[^\s<>]+$/i.test(inner)) {
           flushPlain(i)
           out.push({
             type: "link",
             url: inner,
             children: [{ type: "text", value: inner } as Inline],
           } as Inline)
+          i = close + 1
+          plainStart = i
+          continue
+        }
+        if (/^(?:br\s*\/?|\/?(?:kbd|sub|sup|mark))$/i.test(inner.trim())) {
+          flushPlain(i)
+          out.push({ type: "html", value: text.slice(i, close + 1) } as Inline)
           i = close + 1
           plainStart = i
           continue
@@ -532,11 +707,40 @@ function parseBlocksRange(
   source: string,
   baseOffset: number,
   baseLine: number,
+  documentStart = false,
 ): Block[] {
-  const lines = scanLines(source, baseOffset, baseLine)
+  const lines = scanLines(source, baseLine)
   const blocks: Block[] = []
   const count = lines.length
   let i = 0
+
+  // 0. Leading YAML frontmatter (`---\n...\n---` strictly at the start of the document)
+  if (documentStart && count >= 3) {
+    const first = lines[0]
+    const firstTrim = source.slice(first.start, first.end).trim()
+    if (firstTrim === "---") {
+      let closeIdx = -1
+      let hasColon = false
+      for (let k = 1; k < count; k++) {
+        const s = source.slice(lines[k].start, lines[k].end).trim()
+        if (s === "---") {
+          closeIdx = k
+          break
+        }
+        if (s.includes(":")) hasColon = true
+      }
+      if (closeIdx > 1 && hasColon) {
+        const bodyLines: string[] = []
+        for (let k = 1; k < closeIdx; k++) bodyLines.push(source.slice(lines[k].start, lines[k].end))
+        blocks.push({
+          type: "yaml",
+          value: bodyLines.join("\n"),
+          position: makePos(first.lineNum, baseOffset + first.start, lines[closeIdx].lineNum, baseOffset + lines[closeIdx].end),
+        } as Block)
+        i = closeIdx + 1
+      }
+    }
+  }
 
   while (i < count) {
     const ln = lines[i]
@@ -584,6 +788,47 @@ function parseBlocksRange(
         value: bodyLines.join("\n"),
         position: makePos(startLine, startOffset, endLine, endOffset),
       } as CodeBlock)
+      continue
+    }
+
+    // 1b. Display Math block ($$...$$)
+    const mathFence = matchMathFenceOpen(source, ln.start, ln.end)
+    if (mathFence) {
+      const startLine = ln.lineNum
+      const startOffset = baseOffset + ln.start
+      if (mathFence.singleLineEnd !== -1) {
+        const val = source.slice(mathFence.contentStart, mathFence.singleLineEnd).trim()
+        blocks.push({
+          type: "math",
+          value: val,
+          position: makePos(startLine, startOffset, startLine, baseOffset + ln.end),
+        } as MarkdownMathBlock)
+        i++
+        continue
+      }
+      const bodyLines: string[] = []
+      const openRest = source.slice(mathFence.contentStart, ln.end).trim()
+      if (openRest.length > 0) bodyLines.push(openRest)
+      i++
+      let endLine = startLine
+      let endOffset = baseOffset + ln.end
+      while (i < count) {
+        const cur = lines[i]
+        endLine = cur.lineNum
+        endOffset = baseOffset + cur.end
+        if (isMathFenceClose(source, cur.start, cur.end, mathFence.len)) {
+          i++
+          break
+        }
+        const strip = mathFence.indent > 0 ? skipSpaces(source, cur.start, cur.end, mathFence.indent) : cur.start
+        bodyLines.push(source.slice(strip, cur.end))
+        i++
+      }
+      blocks.push({
+        type: "math",
+        value: bodyLines.join("\n").trim(),
+        position: makePos(startLine, startOffset, endLine, endOffset),
+      } as MarkdownMathBlock)
       continue
     }
 
@@ -749,16 +994,24 @@ function parseBlocksRange(
 
         const itemLines: string[] = [firstText]
         const contentIndent = Math.max(2, m.contentStart - cur.start)
+        let itemSpread = false
         i++
 
         while (i < count) {
           const cont = lines[i]
-          if (isBlankRange(source, cont.start, cont.end)) break
-          const nextMarker = matchListMarker(source, cont.start, cont.end)
-          if (nextMarker && nextMarker.indent <= 3) break
-          if (matchAtxHeading(source, cont.start, cont.end) || matchFenceOpen(source, cont.start, cont.end) || isThematicBreakRange(source, cont.start, cont.end)) {
-            break
+          if (isBlankRange(source, cont.start, cont.end)) {
+            // Text after blank lines stays in the item while it is indented to the item's own text.
+            let next = i + 1
+            while (next < count && isBlankRange(source, lines[next].start, lines[next].end)) next++
+            if (next === count || indentOf(source, lines[next].start, lines[next].end) < contentIndent) break
+            for (; i < next; i++) itemLines.push("")
+            itemSpread = true
+            continue
           }
+          if (indentOf(source, cont.start, cont.end) < contentIndent && (
+            itemSpread || matchListMarker(source, cont.start, cont.end) || matchAtxHeading(source, cont.start, cont.end) ||
+            matchFenceOpen(source, cont.start, cont.end) || isThematicBreakRange(source, cont.start, cont.end)
+          )) break
           const strip = skipSpaces(source, cont.start, cont.end, contentIndent)
           itemLines.push(source.slice(strip, cont.end))
           itemEndLine = cont.lineNum
@@ -776,7 +1029,7 @@ function parseBlocksRange(
 
         items.push({
           type: "listItem",
-          spread: false,
+          spread: itemSpread,
           ...(checked !== null ? { checked } : {}),
           children: itemChildren,
           position: makePos(itemStartLine, itemStartOffset, itemEndLine, itemEndOffset),
@@ -797,9 +1050,48 @@ function parseBlocksRange(
       continue
     }
 
-    // 7. Reference Link Definition
+    // 7. Footnote Definition `[^id]: ...` or Reference Link Definition `[id]: url`
     const lineStr = source.slice(ln.start, ln.end)
     if (lineStr.indexOf("]:") !== -1) {
+      const fnMatch = /^[ ]{0,3}\[\^([^\s\]]+)\]:[ \t]*(.*)$/.exec(lineStr)
+      if (fnMatch) {
+        const startLine = ln.lineNum
+        const startOffset = baseOffset + ln.start
+        let endLine = startLine
+        let endOffset = baseOffset + ln.end
+        const fnLines: string[] = [fnMatch[2]]
+        i++
+        while (i < count) {
+          const cont = lines[i]
+          if (isBlankRange(source, cont.start, cont.end)) {
+            if (i + 1 < count) {
+              const nextLead = source.charCodeAt(lines[i + 1].start)
+              if (nextLead === 32 || nextLead === 9) {
+                fnLines.push("")
+                i++
+                continue
+              }
+            }
+            break
+          }
+          const lead = source.charCodeAt(cont.start)
+          if (lead !== 32 && lead !== 9) break
+          const strip = skipSpaces(source, cont.start, cont.end, 4)
+          fnLines.push(source.slice(strip, cont.end))
+          endLine = cont.lineNum
+          endOffset = baseOffset + cont.end
+          i++
+        }
+        const label = fnMatch[1]
+        blocks.push({
+          type: "footnoteDefinition",
+          identifier: label.toLowerCase(),
+          label,
+          children: parseBlocksRange(fnLines.join("\n").trim(), startOffset, startLine),
+          position: makePos(startLine, startOffset, endLine, endOffset),
+        } as unknown as Block)
+        continue
+      }
       const def = matchDefinitionLine(lineStr)
       if (def) {
         blocks.push({
@@ -813,6 +1105,31 @@ function parseBlocksRange(
         i++
         continue
       }
+    }
+
+    // 7b. HTML block lines for `<details>` / `<summary>` / `</details>`
+    const trimmedLine = lineStr.trim()
+    if (/^<\/?(?:details|summary)(?:\s[^>]*)?>/i.test(trimmedLine)) {
+      const startLine = ln.lineNum
+      const startOffset = baseOffset + ln.start
+      const htmlLines: string[] = [lineStr]
+      let endLine = ln.lineNum
+      let endOffset = baseOffset + ln.end
+      i++
+      while (i < count && !isBlankRange(source, lines[i].start, lines[i].end)) {
+        const curStr = source.slice(lines[i].start, lines[i].end)
+        htmlLines.push(curStr)
+        endLine = lines[i].lineNum
+        endOffset = baseOffset + lines[i].end
+        i++
+        if (/<\/details>\s*$/i.test(curStr.trim())) break
+      }
+      blocks.push({
+        type: "html",
+        value: htmlLines.join("\n"),
+        position: makePos(startLine, startOffset, endLine, endOffset),
+      } as Block)
+      continue
     }
 
     // 8. Paragraph (or Setext heading if next line is === / ---)
@@ -848,7 +1165,9 @@ function parseBlocksRange(
       if (
         matchAtxHeading(source, cur.start, cur.end) ||
         matchFenceOpen(source, cur.start, cur.end) ||
+        matchMathFenceOpen(source, cur.start, cur.end) ||
         isThematicBreakRange(source, cur.start, cur.end) ||
+        /^<\/?details(?:\s[^>]*)?>/i.test(source.slice(cur.start, cur.end).trim()) ||
         (skipSpaces(source, cur.start, cur.end, 3) < cur.end && source.charCodeAt(skipSpaces(source, cur.start, cur.end, 3)) === 62) ||
         matchListMarker(source, cur.start, cur.end)
       ) {
@@ -894,6 +1213,156 @@ function parseBlocksRange(
 export function parseMarkdownFast(source: string, baseOffset = 0, baseLine = 1): MarkdownDocument {
   return {
     type: "root",
-    children: parseBlocksRange(source, baseOffset, baseLine),
+    children: parseBlocksRange(source, baseOffset, baseLine, baseOffset === 0),
   } as MarkdownDocument
+}
+
+export interface MarkdownTextEdit {
+  readonly start: number
+  readonly removedLength: number
+  readonly insertedLength: number
+}
+
+function countNewlinesInSlice(source: string, start: number, end: number): number {
+  let n = 0
+  for (let i = start; i < end; i++) {
+    if (source.charCodeAt(i) === 10) n++
+  }
+  return n
+}
+
+function shiftPosition(
+  pos: MarkdownBlock["position"],
+  deltaBytes: number,
+  deltaLines: number,
+): MarkdownBlock["position"] {
+  if (!pos) return pos
+  return {
+    start: {
+      line: pos.start.line + deltaLines,
+      column: pos.start.column,
+      ...(pos.start.offset !== undefined ? { offset: pos.start.offset + deltaBytes } : undefined),
+    },
+    end: {
+      line: pos.end.line + deltaLines,
+      column: pos.end.column,
+      ...(pos.end.offset !== undefined ? { offset: pos.end.offset + deltaBytes } : undefined),
+    },
+  }
+}
+
+function shiftBlockPosition(block: MarkdownBlock, deltaBytes: number, deltaLines: number): MarkdownBlock {
+  const position = shiftPosition(block.position, deltaBytes, deltaLines)
+  if (block.type === "list" || block.type === "blockquote" || block.type === "listItem" || block.type === "footnoteDefinition") {
+    return {
+      ...block,
+      position,
+      children: (block.children as readonly MarkdownBlock[]).map(child => shiftBlockPosition(child, deltaBytes, deltaLines)),
+    } as MarkdownBlock
+  }
+  if (block.type === "table") {
+    return {
+      ...block,
+      position,
+      children: block.children.map(row => ({
+        ...row,
+        position: shiftPosition(row.position, deltaBytes, deltaLines),
+      })),
+    } as MarkdownBlock
+  }
+  return { ...block, position } as MarkdownBlock
+}
+
+function findBlockIndexAtOffset(blocks: readonly MarkdownBlock[], offset: number): number {
+  let lo = 0
+  let hi = blocks.length - 1
+  let best = 0
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const start = blocks[mid].position?.start.offset ?? 0
+    if (start <= offset) {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return best
+}
+
+function firstLineIs(source: string, text: string): boolean {
+  const end = source.indexOf("\n")
+  return (end < 0 ? source : source.slice(0, end)).trim() === text
+}
+
+/** The shortest replacement that turns one text into the other. */
+function editBetween(prev: string, next: string): MarkdownTextEdit {
+  const shorter = Math.min(prev.length, next.length)
+  let start = 0
+  while (start < shorter && prev.charCodeAt(start) === next.charCodeAt(start)) start++
+  let prevEnd = prev.length, nextEnd = next.length
+  while (prevEnd > start && nextEnd > start && prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)) {
+    prevEnd--
+    nextEnd--
+  }
+  return { start, removedLength: prevEnd - start, insertedLength: nextEnd - start }
+}
+
+/**
+ * Parse again after an edit, keeping every block the edit cannot have changed: `prevDoc` must be this parser's result
+ * for `prevSource`, and the result always equals `parseMarkdownFast(nextSource)`.
+ *
+ * Between two top-level blocks the scanner remembers nothing, except that front matter exists only at the start. So:
+ * - A block looks at most at the first lines of the block after it. Two blocks before the edit, nothing changes.
+ * - Once the scanner starts a block exactly where an old block past the edit started, the rest is the same too.
+ */
+export function parseMarkdownIncremental(
+  prevDoc: MarkdownDocument,
+  prevSource: string,
+  nextSource: string,
+  edit: MarkdownTextEdit = editBetween(prevSource, nextSource),
+): MarkdownDocument {
+  if (prevSource === nextSource) return prevDoc
+  const prev = prevDoc.children, { start, removedLength, insertedLength } = edit
+  const deltaBytes = insertedLength - removedLength, editEnd = start + removedLength
+  if (prev.length === 0 || start < 0 || removedLength < 0 || insertedLength < 0 || editEnd > prevSource.length ||
+      prevSource.length + deltaBytes !== nextSource.length) return parseMarkdownFast(nextSource)
+
+  // 1. Where to start: after the front matter if the edit is, else at the document's start or two blocks back.
+  let keep = Math.max(0, findBlockIndexAtOffset(prev, start) - 2)
+  let from = keep === 0 ? 0 : prev[keep].position!.start.offset!
+  let line = keep === 0 ? 1 : prev[keep].position!.start.line
+  // An edit anywhere can turn an opening `---` into front matter, unless that already has its end.
+  if (firstLineIs(nextSource, "---") && prev[0].type !== "yaml") return parseMarkdownFast(nextSource)
+  if (keep === 0 && prev[0].type === "yaml") {
+    const matter = prev[0].position!.end
+    const after = prevSource.indexOf("\n", matter.offset!) + 1
+    if (after === 0 || start < after) return parseMarkdownFast(nextSource)
+    keep = 1
+    from = after
+    line = matter.line + 1
+  }
+
+  // 2. Where to stop: at the first old block past the edit that the scanner starts again, with the block after it read.
+  const deltaLines = countNewlinesInSlice(nextSource, start, start + insertedLength) - countNewlinesInSlice(prevSource, start, editEnd)
+  let firstAfter = findBlockIndexAtOffset(prev, editEnd)
+  while (firstAfter < prev.length && prev[firstAfter].position!.start.offset! < editEnd) firstAfter++
+  for (let window = 2; ; window *= 2) {
+    const last = firstAfter + window
+    const to = last < prev.length ? prev[last].position!.start.offset! + deltaBytes : nextSource.length
+    const parsed = parseBlocksRange(nextSource.slice(from, to), from, line, from === 0)
+    let old = firstAfter, joined = -1
+    for (let i = 0; i < parsed.length && joined < 0; i++) {
+      const at = parsed[i].position!.start.offset! - deltaBytes
+      while (old < prev.length && prev[old].position!.start.offset! < at) old++
+      if (old < prev.length && (old + 1 < last || last >= prev.length) && prev[old].position!.start.offset! === at) joined = i
+    }
+    if (joined < 0 && last < prev.length) continue
+    const out = prev.slice(0, keep).concat(joined < 0 ? parsed : parsed.slice(0, joined))
+    if (joined >= 0) {
+      const moved = deltaBytes !== 0 || deltaLines !== 0
+      for (let i = old; i < prev.length; i++) out.push(moved ? shiftBlockPosition(prev[i], deltaBytes, deltaLines) : prev[i])
+    }
+    return { type: "root", children: out } as MarkdownDocument
+  }
 }

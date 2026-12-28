@@ -1,8 +1,13 @@
 import type { ClassValue, StyleVars } from "@sunglint/ui"
-import { composeClassValues, unpackClassValue, type CompiledClassToken } from "@sunglint/ui/internal/class-token"
+import {
+  composeClassValues, preFoldStaticClassToken, TwClassToken, unpackClassValue,
+} from "@sunglint/ui/internal/class-token"
 import { readDarkMode, readViewportRange } from "@sunglint/ui/compiler-runtime"
 
-export { mergeTwHostProps, type CompiledClassToken, type TwChannel } from "@sunglint/ui/internal/class-token"
+export {
+  mergeTwHostProps, twBox, TwBox, TwClassToken, twStyle, TwStyle, twTok,
+  type CompiledClassToken, type TwChannel,
+} from "@sunglint/ui/internal/class-token"
 
 /** @internal Select the compiled branch for the current scene width and theme. */
 export function readTwVariant(widths: readonly number[], dark: boolean): number {
@@ -72,6 +77,34 @@ function variantKey(value: unknown): string | undefined {
   return String(value)
 }
 
+class CompiledCompoundCheck {
+  readonly name: string
+  readonly expected: string | undefined
+  readonly list: readonly string[] | undefined
+
+  constructor(name: string, expected: string | undefined, list: readonly string[] | undefined) {
+    this.name = name
+    this.expected = expected
+    this.list = list
+  }
+}
+
+class CompiledCompound {
+  readonly checks: readonly CompiledCompoundCheck[]
+  readonly classValue: ClassValue | undefined
+  readonly classNameValue: ClassValue | undefined
+
+  constructor(
+    checks: readonly CompiledCompoundCheck[],
+    classValue: ClassValue | undefined,
+    classNameValue: ClassValue | undefined,
+  ) {
+    this.checks = checks
+    this.classValue = classValue
+    this.classNameValue = classNameValue
+  }
+}
+
 /**
  * Class Variance Authority (`cva`) for Sunglint.
  * All base, variant, and compoundVariant class strings are compiled at build time into dual-channel
@@ -81,63 +114,131 @@ export function cva<T extends ConfigSchema = Record<never, never>>(
   base?: ClassValue,
   config?: CvaConfig<T>,
 ): (props?: CvaProps<T>) => ClassValue {
-  return (props?: CvaProps<T>): ClassValue => {
-    const parts: ClassValue[] = []
-    if (base) parts.push(base)
+  const variants = config?.variants
+  const defaults = config?.defaultVariants
+  const variantNames = variants ? Object.keys(variants) : undefined
+  const variantTables = variantNames && variants ? variantNames.map(name => variants[name]) : undefined
+  const defaultValues = variantNames && defaults ? variantNames.map(name => defaults[name]) : undefined
 
-    const variants = config?.variants
-    const defaults = config?.defaultVariants
-    const resolved: Record<string, unknown> = {}
+  let compounds: CompiledCompound[] | undefined
+  if (config?.compoundVariants && config.compoundVariants.length > 0) {
+    compounds = []
+    for (let i = 0; i < config.compoundVariants.length; i++) {
+      const raw = config.compoundVariants[i]
+      const checks: CompiledCompoundCheck[] = []
+      const keys = Object.keys(raw)
+      for (let j = 0; j < keys.length; j++) {
+        const key = keys[j]
+        if (key === "class" || key === "className" || key === "vars") continue
+        const expected = (raw as Record<string, unknown>)[key]
+        if (Array.isArray(expected)) {
+          const list: string[] = []
+          for (let k = 0; k < expected.length; k++) {
+            const vk = variantKey(expected[k])
+            if (vk !== undefined) list.push(vk)
+          }
+          checks.push(new CompiledCompoundCheck(key, undefined, list))
+        } else {
+          checks.push(new CompiledCompoundCheck(key, variantKey(expected), undefined))
+        }
+      }
+      if (checks.length > 0) {
+        compounds.push(new CompiledCompound(checks, raw.class, raw.className))
+      }
+    }
+    if (compounds.length === 0) compounds = undefined
+  }
 
-    if (variants) {
-      for (const name of Object.keys(variants)) {
-        const raw = props && name in props ? (props as Record<string, unknown>)[name] : undefined
-        const selected = raw === undefined ? defaults?.[name] : raw
-        resolved[name] = selected
-        const key = variantKey(selected)
+  // Bounded cache of canonical variant-combination tokens (no per-call vars/class/className overrides).
+  const variantCache = new Map<string, ClassValue>()
+  const variantCount = variantNames ? variantNames.length : 0
+
+  function resolveVariantToken(props: CvaProps<T> | undefined): ClassValue {
+    const record = props as Record<string, unknown> | undefined
+    if (variantCount === 0) return base
+    let cacheKey = ""
+    let resolved: Record<string, string | undefined> | undefined
+    let parts: ClassValue[] | undefined
+
+    if (variantCount === 1) {
+      const raw = record !== undefined ? record[variantNames![0]] : undefined
+      const key = variantKey(raw === undefined ? defaultValues?.[0] : raw)
+      cacheKey = key ?? "\x01"
+      const cached = variantCache.get(cacheKey)
+      if (cached !== undefined || variantCache.has(cacheKey)) return cached
+      parts = []
+      if (base) parts.push(base)
+      if (compounds) resolved = { [variantNames![0]]: key }
+      if (key !== undefined) {
+        const entry = variantTables![0][key]
+        if (entry) parts.push(entry)
+      }
+    } else {
+      const selectedKeys: (string | undefined)[] = new Array(variantCount)
+      for (let i = 0; i < variantCount; i++) {
+        const name = variantNames![i]
+        const raw = record !== undefined ? record[name] : undefined
+        const key = variantKey(raw === undefined ? defaultValues?.[i] : raw)
+        selectedKeys[i] = key
+        cacheKey += (i > 0 ? "\x00" : "") + (key ?? "\x01")
+      }
+      const cached = variantCache.get(cacheKey)
+      if (cached !== undefined || variantCache.has(cacheKey)) return cached
+      parts = []
+      if (base) parts.push(base)
+      if (compounds) resolved = {}
+      for (let i = 0; i < variantCount; i++) {
+        const key = selectedKeys[i]
+        if (resolved !== undefined) resolved[variantNames![i]] = key
         if (key !== undefined) {
-          const entry = variants[name][key]
+          const entry = variantTables![i][key]
           if (entry) parts.push(entry)
         }
       }
     }
 
-    if (config?.compoundVariants) {
-      for (const compound of config.compoundVariants) {
+    if (compounds && resolved) {
+      for (let i = 0; i < compounds.length; i++) {
+        const compound = compounds[i]
         let matched = true
-        let conditionCount = 0
-        for (const key of Object.keys(compound)) {
-          if (key === "class" || key === "className" || key === "vars") continue
-          conditionCount++
-          const expected = (compound as Record<string, unknown>)[key]
-          const actual = resolved[key]
-          if (Array.isArray(expected)) {
-            if (!expected.some(item => variantKey(item) === variantKey(actual))) {
+        for (let j = 0; j < compound.checks.length; j++) {
+          const check = compound.checks[j]
+          const actual = resolved[check.name]
+          if (check.list !== undefined) {
+            if (actual === undefined || !check.list.includes(actual)) {
               matched = false
               break
             }
-          } else if (variantKey(expected) !== variantKey(actual)) {
+          } else if (check.expected !== actual) {
             matched = false
             break
           }
         }
-        if (conditionCount > 0 && matched) {
-          if (compound.class) parts.push(compound.class)
-          if (compound.className) parts.push(compound.className)
+        if (matched) {
+          if (compound.classValue) parts.push(compound.classValue)
+          if (compound.classNameValue) parts.push(compound.classNameValue)
         }
       }
     }
 
-    if (props) {
-      const { vars, class: value, className } = props
-      if (vars) {
-        const channel = { vars }
-        const token: CompiledClassToken = { __sunglintTw: true, box: channel, text: channel }
-        parts.push(token)
-      }
-      if (value) parts.push(value)
-      if (className) parts.push(className)
+    const token = preFoldStaticClassToken(composeClassValues(parts))
+    if (variantCache.size < 512) variantCache.set(cacheKey, token)
+    return token
+  }
+
+  return (props?: CvaProps<T>): ClassValue => {
+    const baseToken = resolveVariantToken(props)
+    if (!props) return baseToken
+    const { vars, class: value, className } = props
+    if (!vars && !value && !className) return baseToken
+    const parts: ClassValue[] = []
+    if (baseToken) parts.push(baseToken)
+    if (vars) {
+      const channel = { vars }
+      parts.push(new TwClassToken(channel, channel, undefined))
     }
+    if (value) parts.push(value)
+    if (className) parts.push(className)
     return composeClassValues(parts)
   }
 }

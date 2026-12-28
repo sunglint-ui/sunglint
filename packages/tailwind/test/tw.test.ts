@@ -187,7 +187,8 @@ export const Namespace = () => <UI.Rect class="h-8" />
   const nonHost = transformTailwindTsx(`
 export const Local = ({ Tile }) => <Tile class="w-16" />
 `)
-  expect(nonHost).toContain('__sunglintTw:true')
+  expect(nonHost).toContain("_twTok(")
+  expect(nonHost).not.toContain("width={64}")
 })
 
 test("flex-wrap, flex-nowrap, gap-x-*, and gap-y-* compile cleanly on stack targets and reject invalid usage", () => {

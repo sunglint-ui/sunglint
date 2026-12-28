@@ -1,7 +1,7 @@
 import type { KeyInputEvent, PointerInputEvent } from "../input/events"
 import { signal } from "../runtime/reactive"
 import type { Bounds, Point } from "../runtime/views"
-import type { MeasureText, ParagraphLine } from "./layout"
+import type { MeasureText, ParagraphCache, ParagraphLine } from "./layout"
 import {
   atOffset, geometryFor, lowerBound, nearest, SelectionScene, type ParagraphGeometry, type ParagraphView, type Row, type Stop,
 } from "./paragraph-geometry"
@@ -51,9 +51,9 @@ export class ParagraphSelection {
     return { offset: stop.offset, line: row.line, x: stop.x }
   }
 
-  textRange(): { text: string; start: number; end: number } | undefined {
+  textRange(): { text: string; start: number; end: number; boxes?: ParagraphCache["boxes"] } | undefined {
     const scene = this.scene()
-    if (scene) return { text: scene.geometry.text, start: scene.start, end: scene.end }
+    if (scene) return { text: scene.geometry.text, start: scene.start, end: scene.end, boxes: this.read()?.cache.boxes }
   }
 
   isBoundary(offset: number): boolean {

@@ -47,12 +47,15 @@ interface CompileContext {
   readonly containsEdits: ReadonlySet<t.Node>
   readonly storeFields: ReadonlyMap<t.Node, string>
   readonly resolvedHosts: ReadonlyMap<t.JSXElement, HostKind>
+  readonly resolvedGuardComponents: ReadonlySet<t.JSXElement>
+  readonly twMergeLocals: ReadonlySet<string>
   readonly helperAliases: Map<string, string>
   readonly hoistTemplates: boolean
   readonly hoistedTemplates: string[]
   readonly hoistedConsts: string[]
   nextTemplateId: number
   nextConstId: number
+  nextUntrackedId: number
   nextTreeId: number
   nextId: number
   transformed: number
@@ -89,6 +92,12 @@ function freshConstVar(ctx: CompileContext): string {
 function freshTreeVar(ctx: CompileContext): string {
   let name = `_t${ctx.nextTreeId++}`
   while (ctx.usedNames.has(name)) name = `_t${ctx.nextTreeId++}`
+  return name
+}
+
+function freshUntrackedVar(ctx: CompileContext): string {
+  let name = `_u${ctx.nextUntrackedId++}`
+  while (ctx.usedNames.has(name)) name = `_u${ctx.nextUntrackedId++}`
   return name
 }
 
@@ -723,6 +732,8 @@ function collectPropSegments(
   skip: ReadonlySet<string>,
   // A run is already inside its parent's binding, so it reads field values immediately.
   mode?: "host" | (() => void),
+  /** A guard prop whose `signal() === key` needs only the subscription of that key. */
+  keyedPropName?: string,
 ): { segments: string[]; currentEntries: Map<string, string>; hasDynamicSpread: boolean; setProp(name: string, entry: string): void; flush(): void } {
   const segments: string[] = []
   const isolated = mode === "host" && ctx.keyed?.isolatedSpread(node, skip)
@@ -776,7 +787,8 @@ function collectPropSegments(
     // A component controls when it constructs JSX-valued props such as fallback.
     if (isDynamicExpression(expr, ctx, attrScope, true)) {
       if (typeof mode !== "function") {
-        setProp(name, `get ${propKeyText(name)}() { return ${code} }`)
+        const value = name === keyedPropName ? emitBinding(expr, ctx, false, attr.value) : code
+        setProp(name, `get ${propKeyText(name)}() { return ${value} }`)
         continue
       }
       mode()
@@ -1102,11 +1114,42 @@ function emitHostElement(node: t.JSXElement, hostKind: HostKind, ctx: CompileCon
     throw new Error("Choose one text source: children, text, or runs.")
   }
 
-  // A spread makes attribute order matter (`<Rect {...a} width={1} />` keeps width 1), so every attribute joins one
+  // Detect a single compiler-emitted non-spread Tailwind merge (`{..._mergeTwHostProps([...], isText)}`, 2 args).
+  // That stays off the slow `createSpreadHost` + `mergeProps` + `Proxy` path.
+  const elemScope = ctx.analysis.scopeOf(node)
+  let spreadCount = 0
+  let singleSpread: t.JSXSpreadAttribute | undefined
+  for (const attr of node.openingElement.attributes) {
+    if (attr.type === "JSXSpreadAttribute") {
+      spreadCount++
+      singleSpread = attr
+    }
+  }
+  let twSpreadAttr: t.JSXSpreadAttribute | undefined
+  if (spreadCount === 1 && singleSpread && ctx.twMergeLocals.size > 0) {
+    const arg = unwrapExpression(singleSpread.argument)
+    if (
+      arg.type === "CallExpression" &&
+      arg.arguments.length === 2 &&
+      arg.callee.type === "Identifier" &&
+      ctx.twMergeLocals.has(arg.callee.name) &&
+      (!elemScope || !elemScope.isShadowed(arg.callee.name))
+    ) {
+      twSpreadAttr = singleSpread
+    }
+  }
+
+  // A user spread makes attribute order matter (`<Rect {...a} width={1} />` keeps width 1), so every attribute joins one
   // merged props object that a single effect applies.
-  const hasSpread = node.openingElement.attributes.some(attr => attr.type === "JSXSpreadAttribute")
+  const hasUserSpread = spreadCount > 0 && !twSpreadAttr
   let merged: string | undefined
-  if (hasSpread) {
+  let twReadCode: string | undefined
+  if (twSpreadAttr) {
+    const isolated = ctx.keyed?.isolatedSpread(node, new Set(textual && !body ? ["key"] : ["key", "children"]))
+    twReadCode = isolated === twSpreadAttr
+      ? emitBinding(twSpreadAttr.argument, ctx, true)
+      : emitExpression(twSpreadAttr.argument, ctx)
+  } else if (hasUserSpread) {
     const collected = collectPropSegments(node, ctx, new Set(textual && !body ? ["key"] : ["key", "children"]), "host")
     collected.flush()
     merged = mergedProps(collected.segments, collected.hasDynamicSpread, ctx)
@@ -1115,7 +1158,7 @@ function emitHostElement(node: t.JSXElement, hostKind: HostKind, ctx: CompileCon
   // Last-write-wins: resolve the final attribute per normalized name so an earlier dynamic prop
   // never registers a bindProp/bindStyle effect that overwrites a later attribute of the same name.
   const lastAttr = new Map<string, t.JSXAttribute>()
-  if (!hasSpread) {
+  if (!hasUserSpread) {
     for (const attr of node.openingElement.attributes) {
       if (attr.type === "JSXSpreadAttribute" || attr.name.type !== "JSXIdentifier") continue
       const name = textual && !body && attr.name.name === "children" ? "text" : attr.name.name
@@ -1124,8 +1167,7 @@ function emitHostElement(node: t.JSXElement, hostKind: HostKind, ctx: CompileCon
     }
   }
 
-  const elemScope = ctx.analysis.scopeOf(node)
-  for (const attr of hasSpread ? [] : node.openingElement.attributes) {
+  for (const attr of hasUserSpread ? [] : node.openingElement.attributes) {
     if (attr.type === "JSXSpreadAttribute" || attr.name.type !== "JSXIdentifier") continue
     const name = textual && !body && attr.name.name === "children" ? "text" : attr.name.name
     if (name === "key" || name === "children") continue
@@ -1197,14 +1239,16 @@ function emitHostElement(node: t.JSXElement, hostKind: HostKind, ctx: CompileCon
       } else {
         pending.push({ kind: "bindProp", target: el, key: bodyKey, code: body.code, sig: rich ? undefined : body.sig })
       }
-    } else if (hasSpread) {
+    } else if (hasUserSpread) {
       pending.push({ kind: "raw", code: emitStaticHostPropStmt(hostKind, el, bodyKey, undefined, body.code, undefined, ctx) })
     } else staticProps.push(`${bodyKey}: ${body.code}`)
   }
   const initArg = staticProps.length ? `, { ${staticProps.join(", ")} }` : ""
-  const create = merged === undefined
-    ? `${useHelper(ctx, "createHost")}(${JSON.stringify(hostKind)}${initArg})`
-    : `${useHelper(ctx, "createSpreadHost")}(${JSON.stringify(hostKind)}, ${merged}${body ? `, ${useHelper(ctx, "textContentKeys")}` : ""})`
+  const create = twReadCode !== undefined
+    ? `${useHelper(ctx, "createTwHost")}(${JSON.stringify(hostKind)}, () => (${twReadCode})${initArg})`
+    : merged === undefined
+      ? `${useHelper(ctx, "createHost")}(${JSON.stringify(hostKind)}${initArg})`
+      : `${useHelper(ctx, "createSpreadHost")}(${JSON.stringify(hostKind)}, ${merged}${body ? `, ${useHelper(ctx, "textContentKeys")}` : ""})`
 
   const children = textual ? [] : significantChildren(node.children)
   let pendingStatic: string[] = []
@@ -1257,7 +1301,9 @@ function emitComponentElement(node: t.JSXElement, ctx: CompileContext): string {
   const structural = items.some(child => child.type === "JSXElement" || child.type === "JSXFragment" ||
     (child.type === "JSXExpressionContainer" && (child.expression.type === "ArrowFunctionExpression" || child.expression.type === "FunctionExpression")))
   const children = structural ? items.filter(child => child.type !== "JSXText" || child.value.trim()) : items
-  const collected = collectPropSegments(node, ctx, children.length > 0 ? new Set(["key", "children"]) : new Set(["key"]))
+  const hasSpread = node.openingElement.attributes.some(attr => attr.type === "JSXSpreadAttribute")
+  const keyedPropName = !hasSpread && ctx.resolvedGuardComponents.has(node) ? "when" : undefined
+  const collected = collectPropSegments(node, ctx, children.length > 0 ? new Set(["key", "children"]) : new Set(["key"]), undefined, keyedPropName)
   const { segments, setProp } = collected
 
   if (children.length === 1) {
@@ -1282,7 +1328,13 @@ function emitComponentElement(node: t.JSXElement, ctx: CompileContext): string {
   }
 
   collected.flush()
-  return `${useHelper(ctx, "createComponent")}(${tag}, ${mergedProps(segments, collected.hasDynamicSpread, ctx)})`
+  const uVar = freshUntrackedVar(ctx)
+  const enter = useHelper(ctx, "enterUntracked")
+  const exit = useHelper(ctx, "exitUntracked")
+  const zeroArgCall = segments.length === 0 && node.openingElement.name.type === "JSXIdentifier" &&
+    ctx.analysis.isZeroParamFunction(tag, ctx.analysis.scopeOf(node))
+  const callArgs = zeroArgCall ? "" : mergedProps(segments, collected.hasDynamicSpread, ctx)
+  return `(() => { const ${uVar} = ${enter}(); try { return ${tag}(${callArgs}); } finally { ${exit}(${uVar}); } })()`
 }
 
 function emitJsxElement(node: t.JSXElement, ctx: CompileContext): string {
@@ -1336,7 +1388,10 @@ export function compileSolidTsx(
   }
 
   const hostByLocal = new Map<string, HostKind>()
+  const guardLocals = new Set<string>()
+  const controlFlowNamespaces = new Set<string>()
   const storeLocals = new Set<string>()
+  const twMergeLocals = new Set<string>()
   const runtimeNamespaces = new Set<string>()
   const viewNamespaces = new Set<string>()
   const analysis = new StaticScopeAnalyzer(source, runtimeNamespaces)
@@ -1347,7 +1402,8 @@ export function compileSolidTsx(
   for (const stmt of ast.program.body) {
     if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type") continue
     const runtime = stmt.source.value === runtimeModule
-    if (!runtime && !(keyed && stmt.source.value === "@sunglint/tailwind/runtime")) continue
+    const isTwRuntime = stmt.source.value === "@sunglint/tailwind/runtime"
+    if (!runtime && !isTwRuntime) continue
     hasRuntimeImport ||= runtime
     for (const spec of stmt.specifiers) {
       if (runtime && spec.type === "ImportNamespaceSpecifier" && runtimeModule === defaultFineRuntime) runtimeNamespaces.add(spec.local.name)
@@ -1355,8 +1411,15 @@ export function compileSolidTsx(
       const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value
       const local = spec.local.name
       if (!runtime) {
-        if (imported === "mergeTwHostProps") keyed?.merges.add(local)
-        else if (imported === "readTwVariant") keyed?.variantReaders.add(local)
+        if (imported === "mergeTwHostProps") {
+          twMergeLocals.add(local)
+          keyed?.merges.add(local)
+        } else if (imported === "readTwVariant") {
+          keyed?.variantReaders.add(local)
+        } else if (imported === "twTok" || imported === "twBox" || imported === "twStyle") {
+          keyed?.pureConstructors.add(local)
+          analysis.registerPureRuntimeImport(local, imported)
+        }
         continue
       }
       if (imported === "createSignal") keyed?.factories.add(local)
@@ -1364,6 +1427,8 @@ export function compileSolidTsx(
       if (kind !== undefined) hostByLocal.set(local, kind)
       if (imported === "Views" && runtimeModule === defaultFineRuntime) viewNamespaces.add(local)
       if (KNOWN_PURE_RUNTIME_EXPORTS.has(imported)) analysis.registerPureRuntimeImport(local, imported)
+      if (imported === "Show" || imported === "Match") guardLocals.add(local)
+      if (imported === "ControlFlow" && runtimeModule === defaultFineRuntime) controlFlowNamespaces.add(local)
       if (imported === "For" || imported === "Index" || imported === "LazyList" || imported === "ControlFlow") {
         analysis.registerControlFlowImport(local, imported)
       }
@@ -1376,6 +1441,7 @@ export function compileSolidTsx(
   const topLevelEdits: t.Node[] = []
   const usedNames = new Set<string>()
   const resolvedHosts = new Map<t.JSXElement, HostKind>()
+  const resolvedGuardComponents = new Set<t.JSXElement>()
   const containsEdits = new Set<t.Node>()
   const storeFields = new Map<t.Node, string>()
   let jsxDepth = 0
@@ -1392,14 +1458,20 @@ export function compileSolidTsx(
         if (name.type === "JSXIdentifier") {
           const hostKind = hostByLocal.get(name.name)
           if (hostKind && !scope.isShadowed(name.name)) resolvedHosts.set(node, hostKind)
+          else if (guardLocals.has(name.name) && !scope.isShadowed(name.name)) resolvedGuardComponents.add(node)
         } else if (name.type === "JSXMemberExpression") {
           const owner = name.object
+          const propName = name.property.name
           const namespace = owner.type === "JSXIdentifier"
             ? (runtimeNamespaces.has(owner.name) || viewNamespaces.has(owner.name)) && owner.name
             : owner.property.name === "Views" && owner.object.type === "JSXIdentifier" &&
               runtimeNamespaces.has(owner.object.name) && owner.object.name
-          const hostKind = hostKinds.get(name.property.name)
+          const hostKind = hostKinds.get(propName)
           if (namespace && isTextHost(hostKind) && !scope.isShadowed(namespace)) resolvedHosts.set(node, hostKind)
+          else if ((propName === "Show" || propName === "Match") && owner.type === "JSXIdentifier" &&
+              (runtimeNamespaces.has(owner.name) || controlFlowNamespaces.has(owner.name)) && !scope.isShadowed(owner.name)) {
+            resolvedGuardComponents.add(node)
+          }
         }
       } else if (node.type === "JSXFragment") {
         if (jsxDepth === 0) topLevelEdits.push(node)
@@ -1442,12 +1514,15 @@ export function compileSolidTsx(
     containsEdits,
     storeFields,
     resolvedHosts,
+    resolvedGuardComponents,
+    twMergeLocals,
     helperAliases: new Map(),
     hoistTemplates: options.hoistTemplates ?? true,
     hoistedTemplates: [],
     hoistedConsts: [],
     nextTemplateId: 0,
     nextConstId: 0,
+    nextUntrackedId: 0,
     nextTreeId: 0,
     nextId: 0,
     transformed: 0,

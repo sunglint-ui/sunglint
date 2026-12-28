@@ -1,10 +1,14 @@
-import type { MarkdownDocument } from "@sunglint/components/markdown/parser"
+import {
+  createHeadingSlugger,
+  type MarkdownDocument,
+  type MarkdownInline,
+} from "@sunglint/components/markdown/parser"
 import type { MarkdownHeading } from "@sunglint/components/markdown/view"
 import { parseMarkdownFast } from "./fast-markdown"
 import { countMarkdownWords } from "./word-count"
 
 export type MarkdownBlock = MarkdownDocument["children"][number]
-type Inline = Extract<MarkdownBlock, { type: "paragraph" }>["children"][number]
+type Inline = MarkdownInline
 
 export interface StreamParsedSnapshot {
   readonly document: MarkdownDocument
@@ -52,6 +56,7 @@ function inlinePlainText(nodes: readonly Inline[]): string {
     switch (node.type) {
       case "text":
       case "inlineCode":
+      case "inlineMath":
       case "html":
         out += node.value
         break
@@ -60,6 +65,7 @@ function inlinePlainText(nodes: readonly Inline[]): string {
         break
       case "strong":
       case "emphasis":
+      case "delete":
       case "link":
       case "linkReference":
         out += inlinePlainText(node.children)
@@ -78,14 +84,16 @@ export function extractHeadingsFromBlocks(
   baseIndex = 0,
 ): MarkdownHeading[] {
   const headings: MarkdownHeading[] = []
+  const slugger = createHeadingSlugger()
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]
     if (block.type !== "heading") continue
-    const text = inlinePlainText(block.children).trim()
+    const text = inlinePlainText(block.children as readonly Inline[]).trim()
     if (!text) continue
     const offset = block.position?.start.offset
     headings.push({
       key: offset === undefined ? `heading:index:${baseIndex + i}` : `heading:${offset}`,
+      slug: slugger(text),
       depth: block.depth,
       text,
     })
@@ -93,118 +101,33 @@ export function extractHeadingsFromBlocks(
   return headings
 }
 
+export interface StableMarkdownPrefix {
+  /** Text whose blocks no later text can change. */
+  readonly stable: string
+  readonly blocks: readonly MarkdownBlock[]
+  readonly remainder: string
+}
+
 /**
- * Split a Markdown buffer into a safely parseable top-level `stable` prefix and an unfinalized `remainder`.
- * Never splits inside an open fenced code block (``` or ~~~) unless `buffer` exceeds `maxPendingBytes`
- * (safety valve guaranteeing O(N) time even on adversarial inputs with unclosed fences or zero blank lines).
+ * Take the finished blocks off the front of a buffer that is still growing. A block is finished when the scanner has
+ * gone on to the next one and has read as much of that as it can look at: its first line, or two lines when no blank
+ * line separates them, since the second one can turn the first into a table.
+ * A buffer over `maxPendingBytes` is cut at its last line break, so one endless block cannot make parsing quadratic.
  */
 export function splitStableMarkdownPrefix(
-  buffer: string,
-  maxPendingBytes = MAX_PENDING_BYTES,
-): { readonly stable: string; readonly remainder: string } {
-  const len = buffer.length
-  if (len === 0) return { stable: "", remainder: "" }
-
-  let inFence = false
-  let fenceChar = 0
-  let fenceLen = 0
-  let splitIndex = 0
-
-  let lineStart = 0
-  while (lineStart < len) {
-    let nl = buffer.indexOf("\n", lineStart)
-    const hasNewline = nl !== -1
-    if (!hasNewline) nl = len
-    const lineEnd = nl > lineStart && buffer.charCodeAt(nl - 1) === 13 ? nl - 1 : nl
-    const nextLineStart = hasNewline ? nl + 1 : len
-
-    // Skip up to 3 leading spaces
-    let p = lineStart
-    let sp = 0
-    while (p < lineEnd && sp < 3 && buffer.charCodeAt(p) === 32) {
-      p++
-      sp++
-    }
-
-    if (inFence) {
-      if (p < lineEnd && buffer.charCodeAt(p) === fenceChar) {
-        let j = p
-        while (j < lineEnd && buffer.charCodeAt(j) === fenceChar) j++
-        if (j - p >= fenceLen) {
-          let trailingOnlySpace = true
-          for (let k = j; k < lineEnd; k++) {
-            const c = buffer.charCodeAt(k)
-            if (c !== 32 && c !== 9) {
-              trailingOnlySpace = false
-              break
-            }
-          }
-          if (trailingOnlySpace) {
-            inFence = false
-            fenceChar = 0
-            fenceLen = 0
-          }
-        }
-      }
-    } else {
-      // Check blank line
-      let blank = true
-      for (let k = p; k < lineEnd; k++) {
-        const c = buffer.charCodeAt(k)
-        if (c !== 32 && c !== 9) {
-          blank = false
-          break
-        }
-      }
-
-      if (blank) {
-        if (hasNewline && nextLineStart < len) {
-          const nextChar = buffer.charCodeAt(nextLineStart)
-          const nextIsIndented = nextChar === 9 || (nextChar === 32 && nextLineStart + 1 < len && buffer.charCodeAt(nextLineStart + 1) === 32)
-          if (!nextIsIndented) {
-            splitIndex = nextLineStart
-          }
-        }
-      } else if (p + 2 < lineEnd) {
-        const ch = buffer.charCodeAt(p)
-        if (ch === 96 || ch === 126) {
-          let j = p
-          while (j < lineEnd && buffer.charCodeAt(j) === ch) j++
-          if (j - p >= 3) {
-            let validFence = true
-            if (ch === 96) {
-              for (let k = j; k < lineEnd; k++) {
-                if (buffer.charCodeAt(k) === 96) {
-                  validFence = false
-                  break
-                }
-              }
-            }
-            if (validFence) {
-              inFence = true
-              fenceChar = ch
-              fenceLen = j - p
-            }
-          }
-        }
-      }
-    }
-
-    if (!hasNewline) break
-    lineStart = nextLineStart
+  buffer: string, maxPendingBytes = MAX_PENDING_BYTES, baseOffset = 0, baseLine = 1,
+): StableMarkdownPrefix {
+  const blocks = parseMarkdownFast(buffer, baseOffset, baseLine).children
+  const mayBecomeFrontMatter = baseOffset === 0 && /^[ \t]*---[ \t\r]*(?:\n|$)/.test(buffer) && blocks[0]?.type !== "yaml"
+  for (let i = mayBecomeFrontMatter ? 0 : blocks.length - 1; i > 0; i--) {
+    const next = blocks[i].position!.start, start = next.offset! - baseOffset
+    let read = buffer.indexOf("\n", start)
+    if (read >= 0 && blocks[i - 1].position!.end.line + 1 === next.line) read = buffer.indexOf("\n", read + 1)
+    if (read >= 0) return { stable: buffer.slice(0, start), blocks: blocks.slice(0, i), remainder: buffer.slice(start) }
   }
-
-  // O(1) bounded pending buffer safety valve for adversarial inputs
-  if (splitIndex <= 0 && len >= maxPendingBytes) {
-    const lastNl = buffer.lastIndexOf("\n")
-    if (lastNl > 0) splitIndex = lastNl + 1
-  }
-
-  if (splitIndex <= 0) return { stable: "", remainder: buffer }
-  return {
-    stable: buffer.slice(0, splitIndex),
-    remainder: buffer.slice(splitIndex),
-  }
+  const end = buffer.length >= maxPendingBytes ? buffer.lastIndexOf("\n") + 1 : 0
+  const stable = buffer.slice(0, end)
+  return { stable, blocks: end > 0 ? parseMarkdownFast(stable, baseOffset, baseLine).children : [], remainder: buffer.slice(end) }
 }
 
 export interface StreamingMarkdownSession {
@@ -289,16 +212,17 @@ export function createStreamingMarkdownSession(): StreamingMarkdownSession {
     chunkCount++
     pendingBuffer += chunk
 
-    const { stable, remainder } = splitStableMarkdownPrefix(pendingBuffer)
+    const started = performance.now()
+    // Without a new line break nothing more can be finished.
+    const { stable, blocks, remainder } = chunk.includes("\n")
+      ? splitStableMarkdownPrefix(pendingBuffer, MAX_PENDING_BYTES, committedOffset, committedNewlines + 1)
+      : { stable: "", blocks: [], remainder: pendingBuffer }
+    totalParseMs += performance.now() - started
     let deltaBlocks: MarkdownBlock[] = []
     let deltaHeadings: MarkdownHeading[] = []
 
     if (stable.length > 0) {
-      const started = performance.now()
-      const parsed = parseMarkdownFast(stable, committedOffset, committedNewlines + 1)
-      totalParseMs += performance.now() - started
-
-      deltaBlocks = parsed.children
+      deltaBlocks = blocks.slice()
       deltaHeadings = extractHeadingsFromBlocks(deltaBlocks, committedBlocks.length)
 
       for (let i = 0; i < deltaBlocks.length; i++) committedBlocks.push(deltaBlocks[i])

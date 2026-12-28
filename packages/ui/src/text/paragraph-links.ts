@@ -18,10 +18,10 @@ interface LinkRegion {
 }
 
 function regionFor(view: LinkView, line: ParagraphLine, fragment: ParagraphFragment, origin: number): LinkRegion | undefined {
-  if (!fragment.source || !hasNonWhitespace(fragment.text)) return
+  if (!fragment.source) return
   const index = fragment.source.run
-  const href = view.props.runs[index]?.href
-  if (!href) return
+  const run = view.props.runs[index], href = run?.href
+  if (!href || !(run.box || hasNonWhitespace(fragment.text))) return
   const box = cellBox(line, fragment, origin, view.size.width, view.size.height, view.insetLeft)
   if (box) return { index, href, box }
 }

@@ -2,7 +2,7 @@ import {
   createLinearScale, panInterval, zoomInterval,
   type LinearScale, type ScaleZoomOptions,
 } from "@sunglint/ui"
-import type { ChartDomain } from "./data"
+import { resolveXDomain, resolveYDomain, visibleSlice, type ChartColumn, type ChartDomain, type ChartSeries } from "./data"
 
 export type ChartScaleKind = "linear" | "log" | "time" | "band"
 
@@ -378,4 +378,106 @@ export function estimateAxisGutterWidth(
     if (len > longest) longest = len
   }
   return Math.max(minWidth, Math.ceil(longest * charWidth + chromePadding))
+}
+
+const logColumnCache = new WeakMap<ChartColumn, Map<number, Float64Array>>()
+
+function mapColumnToLog(col: ChartColumn, safeBase: number): Float64Array {
+  let byBase = logColumnCache.get(col)
+  if (!byBase) {
+    byBase = new Map()
+    logColumnCache.set(col, byBase)
+  }
+  let cached = byBase.get(safeBase)
+  if (cached && cached.length === col.length) return cached
+  const logBase = Math.log(safeBase)
+  const out = new Float64Array(col.length)
+  for (let i = 0; i < col.length; i++) {
+    const v = col[i]!
+    out[i] = Number.isFinite(v) && v > 0 ? Math.log(v) / logBase : Number.NaN
+  }
+  byBase.set(safeBase, out)
+  return out
+}
+
+export interface ProjectedChartInputs {
+  readonly x: ChartColumn
+  readonly series: readonly ChartSeries[]
+  readonly xDomain: ChartDomain | undefined
+  readonly yDomain: ChartDomain | undefined
+}
+
+/**
+ * Project columnar chart inputs into exact linear plot space matching `createChartScale`:
+ * - `linear` / `time`: zero-copy identity pass-through.
+ * - `band` (X): affine domain adjustment `[bandScale.toDomain(0), bandScale.toDomain(1)]`
+ *   so vertices align identically to category band centers without copying columns.
+ * - `log` (X or Y): cached `log_base(v)` column transform (`v <= 0` → `NaN` gap) with matching log domain.
+ */
+export function projectChartInputsForScale(
+  x: ChartColumn,
+  series: readonly ChartSeries[],
+  xDomain: ChartDomain | undefined,
+  yDomain: ChartDomain | undefined,
+  xScale?: ChartScaleOptions,
+  yScale?: ChartScaleOptions,
+): ProjectedChartInputs {
+  const xKind = xScale?.kind ?? "linear"
+  const yKind = yScale?.kind ?? "linear"
+  if (xKind !== "band" && xKind !== "log" && yKind !== "log") {
+    return { x, series, xDomain, yDomain }
+  }
+
+  let nextX: ChartColumn = x
+  let nextXDomain = xDomain
+  if (xKind === "band") {
+    const categories = xScale?.categories ?? []
+    const rawDomain: ChartDomain = xDomain ?? (categories.length > 0 ? [0, categories.length] : resolveXDomain(x))
+    const band = createChartBandScale(
+      categories,
+      [0, 1],
+      xScale?.paddingInner,
+      xScale?.paddingOuter,
+      rawDomain,
+    )
+    nextXDomain = [band.toDomain(0), band.toDomain(1)]
+  } else if (xKind === "log") {
+    const base = Number.isFinite(xScale?.base) && (xScale?.base ?? 10) > 1 ? (xScale?.base ?? 10) : 10
+    const logBase = Math.log(base)
+    nextX = mapColumnToLog(x, base)
+    const rawX = xDomain ?? resolveXDomain(x)
+    nextXDomain = [Math.log(safePositive(rawX[0])) / logBase, Math.log(safePositive(rawX[1])) / logBase]
+  }
+
+  let nextSeries = series
+  let nextYDomain = yDomain
+  if (yKind === "log") {
+    const base = Number.isFinite(yScale?.base) && (yScale?.base ?? 10) > 1 ? (yScale?.base ?? 10) : 10
+    const logBase = Math.log(base)
+    const rawX = xDomain ?? resolveXDomain(x)
+    const rawSlice = visibleSlice(x, rawX[0], rawX[1])
+    const rawY = yDomain ?? resolveYDomain(series, rawSlice)
+    nextYDomain = [Math.log(safePositive(rawY[0])) / logBase, Math.log(safePositive(rawY[1])) / logBase]
+    nextSeries = series.map(item => {
+      if (item.kind === "band") {
+        return {
+          ...item,
+          yMin: mapColumnToLog(item.yMin, base),
+          yMax: mapColumnToLog(item.yMax, base),
+        }
+      }
+      return {
+        ...item,
+        y: mapColumnToLog(item.y, base),
+        baseline: item.baseline !== undefined ? Math.log(safePositive(item.baseline)) / logBase : undefined,
+      }
+    })
+  }
+
+  return {
+    x: nextX,
+    series: nextSeries,
+    xDomain: nextXDomain,
+    yDomain: nextYDomain,
+  }
 }

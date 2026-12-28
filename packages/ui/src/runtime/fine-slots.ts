@@ -12,8 +12,6 @@ interface ContainerSlots {
   ownersDirty: boolean
 }
 
-const containerSegments = new WeakMap<HostNode, ContainerSlots>()
-
 function setSubtreeOverlay(node: HostNode, overlay: OverlayNode | undefined): void {
   if (node.overlay === overlay) return
   node.overlay = overlay
@@ -25,7 +23,7 @@ function setSubtreeOverlay(node: HostNode, overlay: OverlayNode | undefined): vo
 export function attachHost(parent: HostNode, child: HostNode): void {
   const previous = child.owner
   if (previous && previous !== parent && previous.kind === "host") {
-    const meta = containerSegments.get(previous)
+    const meta = previous.containerSlots
     if (meta) {
       if (previous.childrenPending) rebuildParentChildren(previous)
       meta.ownersDirty = true
@@ -47,14 +45,14 @@ export function detachHost(node: HostNode): boolean {
 }
 
 export function forgetSlots(parent: HostNode): void {
-  const meta = containerSegments.get(parent)
+  const meta = parent.containerSlots
   if (!meta) {
     parent.childrenPending = false
     return
   }
   if (parent.childrenPending) rebuildParentChildren(parent)
   parent.childrenPending = false
-  containerSegments.delete(parent)
+  parent.containerSlots = undefined
 }
 
 /** Nodes whose `spec.props.transition` was attached by an enclosing `Show`/`Switch`/`For` rather than declared directly. */
@@ -228,7 +226,7 @@ function isKeyedSegment(item: HostNode | FineSlot | undefined): boolean {
  */
 export function deferParentChildren(parent: HostNode): void {
   if (parent.childrenPending) return
-  const meta = containerSegments.get(parent)
+  const meta = parent.containerSlots
   if (!meta) return
   if (meta.ownersDirty) {
     rebuildParentChildren(parent)
@@ -242,7 +240,7 @@ export function flushParentChildren(parent: HostNode): void {
 }
 
 export function rebuildParentChildren(parent: HostNode): void {
-  const meta = containerSegments.get(parent)
+  const meta = parent.containerSlots
   if (!meta) return
   if (parent.childrenPending) parent.childrenPending = false
   const next: HostNode[] = []
@@ -273,15 +271,15 @@ export function rebuildParentChildren(parent: HostNode): void {
     const props = parent.spec.props as { __sunglintKeyedChildren?: boolean }
     const only = meta.segments.length === 1 ? meta.segments[0] : undefined
     if (isKeyedSegment(only)) props.__sunglintKeyedChildren = true
-    else if (props.__sunglintKeyedChildren) delete props.__sunglintKeyedChildren
+    else if (props.__sunglintKeyedChildren) props.__sunglintKeyedChildren = undefined
   }
 }
 
 function ensureSegments(parent: HostNode): ContainerSlots {
-  let meta = containerSegments.get(parent)
+  let meta = parent.containerSlots
   if (!meta) {
     meta = { segments: [...parent.children], ownersDirty: true }
-    containerSegments.set(parent, meta)
+    parent.containerSlots = meta
   }
   return meta
 }
@@ -290,9 +288,9 @@ function ensureSegments(parent: HostNode): ContainerSlots {
 export function append(parent: HostNode, ...children: Child[]): void {
   for (let i = 0; i < children.length; i++) {
     // A dynamic child creates the segment table, so later children must see it: look it up again each time.
-    appendOne(parent, children[i], containerSegments.get(parent))
+    appendOne(parent, children[i], parent.containerSlots)
   }
-  if (containerSegments.has(parent)) {
+  if (parent.containerSlots !== undefined) {
     rebuildParentChildren(parent)
   } else {
     parent.layoutChildren = parent.children
@@ -306,7 +304,7 @@ function appendOne(parent: HostNode, child: Child, existingMeta: ContainerSlots 
     return
   }
   if (isChildArray(child)) {
-    for (let i = 0; i < child.length; i++) appendOne(parent, child[i], containerSegments.get(parent))
+    for (let i = 0; i < child.length; i++) appendOne(parent, child[i], parent.containerSlots)
     return
   }
   if (child.kind === "overlay") return
@@ -405,7 +403,7 @@ function insertChildBefore(parent: HostNode, before: HostNode, child: Child): vo
 /** Insert static non-template children into `parent` immediately before template anchor `before`. */
 export function appendBefore(parent: HostNode, before: HostNode, ...children: Child[]): void {
   for (let i = 0; i < children.length; i++) insertChildBefore(parent, before, children[i])
-  if (containerSegments.has(parent)) {
+  if (parent.containerSlots !== undefined) {
     rebuildParentChildren(parent)
   } else {
     parent.layoutChildren = parent.children

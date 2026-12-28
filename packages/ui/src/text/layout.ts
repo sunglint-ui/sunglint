@@ -78,6 +78,8 @@ export interface ParagraphCache {
   widthAtMost?(limit: number, maxLines?: number): number
   /** Logical distances from the leading edge of a fragment, indexed by displayed UTF-16 offset. */
   readonly caretAdvances?: (fragment: ParagraphFragment, boundaries: readonly number[]) => ArrayLike<number>
+  /** Places in `text` that hold a drawing, with the text to copy for each. */
+  readonly boxes?: readonly { readonly start: number; readonly end: number; readonly text: string }[]
   /** Published line geometry is a snapshot. Other hosts may retain it after this node wraps at a new width. */
   wrapped?: {
     readonly width: number
@@ -126,5 +128,5 @@ export interface TextLayoutEngine extends EditorTextServices {
 
 export function equalRunMetrics(a: readonly TextRun[], b: readonly TextRun[]): boolean {
   return a === b || (a.length === b.length && a.every((run, index) =>
-    run.text === b[index].text && run.font === b[index].font))
+    run.text === b[index].text && run.font === b[index].font && run.box === b[index].box))
 }

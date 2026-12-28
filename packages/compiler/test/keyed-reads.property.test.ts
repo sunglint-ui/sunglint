@@ -63,14 +63,24 @@ test("inference stays inside one pure binding and rejects opaque reads, writes a
 
 test("Tailwind data patches can narrow their guard, but opaque sibling reads keep the whole subscription", async () => {
   const compiler = await getDefaultTailwindCompiler()
+  // Multi-field conditional class goes through `_mergeTwHostProps`, testing `isolatedSpread` sibling guards.
   for (const [extra, eligible] of [['width={10}', true], ['key={i}', true], ['onClick={() => click(i)}', true],
     ['width={read()}', false], ['id={props.id}', false], ['data={opaque}', false], ['{...props}', false]] as const) {
     const source = prefix + `const [active] = make(0)
-      const row = i => <Rect ${extra} class={active() === i ? "bg-accent" : "bg-s1"} />`
+      const row = i => <Rect ${extra} class={active() === i ? "bg-accent rounded-sm" : "bg-s1 rounded-lg"} />`
     const transformed = transformTailwindTsx(source, { compiler })!
     const code = compileSolidTsx(transformed, "app.tsx")!.code
     expect(code.includes("_$selectKey(active, i)"), extra).toBe(eligible)
   }
+  // Single-field conditional class splits directly into static props + one `bindSlot` without `_mergeTwHostProps`,
+  // keeping disjoint sibling reads in their own independent bindings while narrowing the fill slot.
+  const splitSrc = prefix + `const [active] = make(0)
+    const row = i => <Rect width={read()} class={active() === i ? "bg-accent rounded-sm" : "bg-s1 rounded-sm"} />`
+  const splitTransformed = transformTailwindTsx(splitSrc, { compiler })!
+  expect(splitTransformed).not.toContain("mergeTwHostProps")
+  const splitCode = compileSolidTsx(splitTransformed, "app.tsx")!.code
+  expect(splitCode).toContain("_$selectKey(active, i)")
+  expect(splitCode).not.toContain("_$createTwHost(")
   const paragraph = transformTailwindTsx(prefix + `
     const [active] = make(0)
     const row = i => <Paragraph><Text class={active() === i ? "text-text" : "text-muted-text"}>A</Text>{read()}</Paragraph>
@@ -249,5 +259,53 @@ test("0-arg createSignal, inert const callbacks/objects, and dark: Tailwind vari
     ctrl.setActive(1)
     expect(reads).toBe(2)
     expect(fills()).toEqual(["s3", "s2", "s3", "s3", "s3"])
+  } finally { tree.dispose() }
+})
+
+test("Show and Match boolean guards narrow keyed signal comparisons to O(1) while spreads and opaque components stay untouched", () => {
+  const code = lower(`
+    import { Match, Show, Switch } from "@sunglint/ui"
+    const [tab, setTab] = make("a")
+    const View = (id: string, spread: Record<string, unknown>) => <>
+      <Show when={tab() === id}><Rect /></Show>
+      <Show {...spread} when={tab() === id}><Rect /></Show>
+      <Switch><Match when={tab() === "b"}><Rect /></Match></Switch>
+      <Widget when={tab() === id} />
+    </>
+  `)
+  // Unspread <Show> and <Match> use _$selectKey; spread <Show> and external <Widget> do not.
+  expect(code.match(/_\$selectKey\(/g)).toHaveLength(2)
+  expect(code).toContain("_$selectKey(tab, id)")
+  expect(code).toContain('_$selectKey(tab, "b")')
+
+  // Verify O(1) runtime notification count across 20 <Show> branches.
+  const compiled = compileLiveTsx(`
+    import { Col, Rect, Show, createSignal } from "@sunglint/ui"
+    export default function App(p) {
+      const [tab, setTab] = createSignal(0)
+      p.connect({ setTab })
+      return <Col>{Array.from({ length: 20 }, (_, i) => (
+        <Show when={tab() === i}><Rect width={i + 1} /></Show>
+      ))}</Col>
+    }
+  `, { sandbox: "strict" })
+  if (!compiled.ok) throw new Error(compiled.diagnostics.map(e => e.message).join("\n"))
+  let reads = 0
+  const loaded = compiled.evaluate(id => id === "@sunglint/ui" ? ui : {
+    ...runtime, selectKey(s: () => unknown, k: unknown) { reads++; return runtime.selectKey(s, k) },
+  })
+  if (!loaded.ok) throw new Error(loaded.diagnostic.message)
+  let ctrl!: { setTab: ui.Setter<number> }
+  const tree = new FineTree()
+  try {
+    tree.mount(() => createComponent(loaded.component as (p: Record<string, unknown>) => ui.Child, {
+      connect(c: typeof ctrl) { ctrl = c },
+    }))
+    expect(reads).toBeGreaterThanOrEqual(20)
+    expect(tree.root.layoutChildren[0].layoutChildren.map(n => n.spec.props.width)).toEqual([1])
+    reads = 0
+    ctrl.setTab(14)
+    expect(reads).toBeLessThanOrEqual(4)
+    expect(tree.root.layoutChildren[0].layoutChildren.map(n => n.spec.props.width)).toEqual([15])
   } finally { tree.dispose() }
 })

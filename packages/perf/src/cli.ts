@@ -1,17 +1,28 @@
 // sunglint performance benchmarks.
 //   bun src/cli.ts list
-//   bun src/cli.ts run [scene...] [--rounds 8] [--frames 40] [--warmup 60] [--out file]
-//   bun src/cli.ts compare <git ref> [scene...] [--repeat 2] [--threshold 5] [--own-scenes] [...run options]
+//   bun src/cli.ts run [scene...] [--backend metal|chrome|chrome-webgl2] [--rounds 8] [--frames 40] [--warmup 60] [--out file]
+//   bun src/cli.ts compare <git ref> [scene...] [--backend metal|chrome|chrome-webgl2] [--repeat 2] [--threshold 5] [--own-scenes] [...run options]
+//   bun src/cli.ts profile <scene> [--backend chrome|chrome-webgl2] [--frames 300] [--warmup 60] [--interval 50] [--trace] [--top 25] [--out file] [--json]
+//   bun src/cli.ts analyze <file.cpuprofile|trace.json> [--sourcemap file.map] [--frames n] [--top 25] [--json]
+//   bun src/cli.ts profile-diff <base> <head> [--base-map file.map] [--head-map file.map] [--top 20] [--json]
 // --own-scenes measures the other commit with the scenes it ships, for a ref that predates an API change.
 import { spawnSync, type SpawnSyncOptions } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { cpus, release, tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { captureChromeProfile } from "./chrome-cdp"
+import {
+  analyzeChromeTrace, analyzeCpuProfile, diffCpuProfiles, formatCpuProfileReport, formatProfileDiffReport,
+  formatTraceReport, isCpuProfilePayload, SourceMapResolver, type ChromeCpuProfile,
+} from "./chrome-profile"
+import { resolveChromeBinary, runChromeSceneProcess } from "./chrome-runner"
 import type { MetricName, SceneResult } from "./run-scene"
 import { scenes } from "./scenes"
 import { pool, type MetricSummary } from "./stats"
+
+type PerfBackend = "metal" | "chrome" | "chrome-webgl2"
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = resolve(packageDir, "../..")
@@ -68,7 +79,37 @@ function assertFreshAddon(root: string): void {
   }
 }
 
-function runScene(root: string, scene: string, options: RunOptions): SceneResult | Failure {
+/** A WASM scene core older than the Rust sources would silently benchmark stale layout/draw code in Chrome. */
+function assertFreshWasm(root: string): void {
+  const wasm = join(root, "packages/ui/wasm/sunglint-scene-core.wasm")
+  if (!existsSync(wasm)) throw new Error(`No WASM scene core at ${wasm}. Run: bun --filter @sunglint/ui build:wasm`)
+  const crateSrc = join(root, "packages/ui/crates/scene-core/src")
+  if (existsSync(crateSrc) && statSync(wasm).mtimeMs < newestFile(crateSrc, ".rs")) {
+    throw new Error(`${relative(process.cwd(), wasm)} is older than scene-core Rust sources. Run: bun --filter @sunglint/ui build:wasm`)
+  }
+}
+
+function loadSourceMap(path: string | undefined): SourceMapResolver | undefined {
+  if (!path || !existsSync(path)) return undefined
+  return new SourceMapResolver(JSON.parse(readFileSync(path, "utf8")) as { sources?: string[]; names?: string[]; mappings?: string })
+}
+
+function resolveAutoSourceMap(filePath: string, explicitPath: string | undefined, profile?: ChromeCpuProfile): SourceMapResolver | undefined {
+  if (explicitPath) return loadSourceMap(resolve(explicitPath))
+  const metaMap = profile?.sunglintMeta?.sourceMapPath
+  if (metaMap) {
+    const candidate = resolve(dirname(filePath), metaMap)
+    if (existsSync(candidate)) return loadSourceMap(candidate)
+  }
+  const sibling = filePath.replace(/(\.cpuprofile|\.trace\.json|\.json)$/i, ".js.map")
+  if (sibling !== filePath && existsSync(sibling)) return loadSourceMap(sibling)
+  return undefined
+}
+
+async function runScene(root: string, scene: string, options: RunOptions, backend: PerfBackend): Promise<SceneResult | Failure> {
+  if (backend === "chrome" || backend === "chrome-webgl2") {
+    return runChromeSceneProcess(root, scene, options, backend === "chrome-webgl2" ? "webgl2" : "webgpu")
+  }
   const args = ["src/run-scene.ts", scene, String(options.warmup), String(options.rounds), String(options.frames)]
   const result = spawnSync("bun", args, { cwd: join(root, "packages/perf"), encoding: "utf8", maxBuffer: 16 << 20 })
   const line = String(result.stdout).trim().split("\n").at(-1) ?? ""
@@ -116,7 +157,7 @@ function save(report: object, out: string | undefined, commit: string): string {
  * come from the working tree so both sides run identical scenes, unless `ownScenes` keeps the ones `ref` ships:
  * scenes written for another runtime API cannot run on it. Only the runner and its statistics are copied then.
  */
-function prepareBase(ref: string, ownScenes: boolean): { root: string; commit: string } {
+function prepareBase(ref: string, ownScenes: boolean, backend: PerfBackend): { root: string; commit: string } {
   const commit = sh("git", ["rev-parse", "--verify", `${ref}^{commit}`], { cwd: repoRoot })
   // The shared harness replaces files from the archive, so own-scenes needs its own cached tree.
   const root = join(tmpdir(), "sunglint-perf", ownScenes ? "own-scenes" : "shared-scenes", commit)
@@ -131,16 +172,20 @@ function prepareBase(ref: string, ownScenes: boolean): { root: string; commit: s
   const target = join(root, "packages/perf")
   if (ownScenes) {
     if (!existsSync(join(target, "src/scenes.tsx"))) throw new Error(`${ref} ships no perf scenes. Compare without --own-scenes.`)
-    for (const file of ["run-scene.ts", "stats.ts", "cli.ts"]) cpSync(join(packageDir, "src", file), join(target, "src", file))
+    for (const file of ["run-scene.ts", "chrome-entry.tsx", "chrome-runner.ts", "chrome-cdp.ts", "chrome-profile.ts", "stats.ts", "cli.ts"]) {
+      cpSync(join(packageDir, "src", file), join(target, "src", file))
+    }
   } else {
     rmSync(target, { recursive: true, force: true })
     for (const entry of ["package.json", "tsconfig.json", "bunfig.toml", "src"]) {
       cpSync(join(packageDir, entry), join(target, entry), { recursive: true })
     }
   }
-  console.log(`Installing and building ${commit.slice(0, 8)} …`)
+  console.log(`Installing${backend === "metal" ? " and building" : ""} ${commit.slice(0, 8)} …`)
   sh("bun", ["install"], { cwd: root })
-  sh("bun", ["--filter", "@sunglint/native", "build:metal"], { cwd: root })
+  if (backend === "metal") {
+    sh("bun", ["--filter", "@sunglint/native", "build:metal"], { cwd: root })
+  }
   return { root, commit }
 }
 
@@ -158,9 +203,9 @@ function comparisonLine(metric: MetricName, base: MetricSummary | undefined, hea
 }
 
 /** Run two builds in interleaved passes and print each scene's metrics side by side. */
-function compareSides(
-  names: readonly string[], sides: readonly [Side, Side], options: RunOptions, repeat: number, threshold: number,
-): Record<string, unknown> {
+async function compareSides(
+  names: readonly string[], sides: readonly [Side, Side], options: RunOptions, repeat: number, threshold: number, backend: PerfBackend,
+): Promise<Record<string, unknown>> {
   const [first, second] = sides
   const runs = new Map<string, [(SceneResult | Failure)[], (SceneResult | Failure)[]]>()
   // Interleave the two builds so thermal drift and background load affect both alike.
@@ -173,7 +218,7 @@ function compareSides(
       const order = pass % 2 === 0 ? [0, 1] as const : [1, 0] as const
       for (const index of order) {
         const side = sides[index]
-        entry[index].push(runScene(side.root, name, options))
+        entry[index].push(await runScene(side.root, name, options, backend))
       }
     }
   }
@@ -209,27 +254,177 @@ async function main() {
   const { values, positionals } = parseArgs({
     args: rest, allowPositionals: true,
     options: {
-      rounds: { type: "string", default: "8" }, frames: { type: "string", default: "40" }, warmup: { type: "string", default: "60" },
+      backend: { type: "string" },
+      rounds: { type: "string", default: "8" }, frames: { type: "string" }, warmup: { type: "string", default: "60" },
       repeat: { type: "string", default: "2" }, threshold: { type: "string", default: "5" }, out: { type: "string" },
       "own-scenes": { type: "boolean", default: false },
+      interval: { type: "string", default: "50" },
+      trace: { type: "boolean", default: false },
+      top: { type: "string", default: "25" },
+      json: { type: "boolean", default: false },
+      sourcemap: { type: "string" },
+      "base-map": { type: "string" },
+      "head-map": { type: "string" },
     },
   })
-  const options: RunOptions = { rounds: Number(values.rounds), frames: Number(values.frames), warmup: Number(values.warmup) }
-  if (!(options.frames > 0 && options.frames <= maxFramesPerRound)) throw new Error(`--frames must be between 1 and ${maxFramesPerRound}.`)
-  if (process.platform !== "darwin") throw new Error("The perf scenes run on the Metal backend, which needs macOS.")
 
   if (command === "list") {
     for (const scene of scenes) console.log(`${scene.name.padEnd(24)} ${scene.description}`)
     return
   }
 
-  if (command === "run") {
+  if (command === "analyze") {
+    const [fileArg] = positionals
+    if (!fileArg) throw new Error("Usage: analyze <file.cpuprofile|trace.json> [--sourcemap file.map] [--frames n] [--top 25] [--json]")
+    const filePath = resolve(fileArg)
+    if (!existsSync(filePath)) throw new Error(`File not found: ${filePath}`)
+    const raw = JSON.parse(readFileSync(filePath, "utf8")) as unknown
+    const framesOpt = values.frames !== undefined ? Number(values.frames) : undefined
+    const top = Math.max(1, Number(values.top))
+    if (isCpuProfilePayload(raw)) {
+      const sourceMap = resolveAutoSourceMap(filePath, values.sourcemap, raw)
+      const analysis = analyzeCpuProfile(raw, { sourceMap, frames: framesOpt })
+      if (values.json) console.log(JSON.stringify(analysis, null, 2))
+      else console.log(formatCpuProfileReport(analysis, top))
+      return
+    }
+    const traceAnalysis = analyzeChromeTrace(raw)
+    const embedded = traceAnalysis.embeddedCpuProfile
+      ? analyzeCpuProfile(traceAnalysis.embeddedCpuProfile, {
+          sourceMap: resolveAutoSourceMap(filePath, values.sourcemap),
+          frames: framesOpt,
+        })
+      : undefined
+    if (values.json) {
+      console.log(JSON.stringify({ trace: { ...traceAnalysis, embeddedCpuProfile: undefined }, cpuProfile: embedded }, null, 2))
+    } else {
+      console.log(formatTraceReport(traceAnalysis))
+      if (embedded) {
+        console.log("\n--- Embedded CPU Profile ---")
+        console.log(formatCpuProfileReport(embedded, top))
+      }
+    }
+    return
+  }
+
+  if (command === "profile-diff") {
+    const [baseArg, headArg] = positionals
+    if (!baseArg || !headArg) throw new Error("Usage: profile-diff <base.cpuprofile> <head.cpuprofile> [--base-map m] [--head-map m] [--top 20] [--json]")
+    const loadProfileAnalysis = (arg: string, mapArg: string | undefined) => {
+      const p = resolve(arg)
+      if (!existsSync(p)) throw new Error(`File not found: ${p}`)
+      const raw = JSON.parse(readFileSync(p, "utf8")) as unknown
+      const prof = isCpuProfilePayload(raw) ? raw : analyzeChromeTrace(raw).embeddedCpuProfile
+      if (!prof) throw new Error(`${p} does not contain a Chrome CPU profile.`)
+      return analyzeCpuProfile(prof, { sourceMap: resolveAutoSourceMap(p, mapArg, prof) })
+    }
+    const baseAnalysis = loadProfileAnalysis(baseArg, values["base-map"])
+    const headAnalysis = loadProfileAnalysis(headArg, values["head-map"])
+    const top = Math.max(1, Number(values.top))
+    const diff = diffCpuProfiles(baseAnalysis, headAnalysis, top)
+    if (values.json) console.log(JSON.stringify(diff, null, 2))
+    else console.log(formatProfileDiffReport(diff))
+    return
+  }
+
+  if (command === "profile") {
+    const [sceneName] = positionals
+    if (!sceneName) throw new Error("Usage: profile <scene> [--backend chrome|chrome-webgl2] [--frames 300] [--warmup 60] [--interval 50] [--trace] [--top 25] [--out file] [--json]")
+    const [selected] = selectScenes([sceneName])
+    const backendRaw = values.backend ?? "chrome"
+    if (backendRaw !== "chrome" && backendRaw !== "chrome-webgl2") {
+      throw new Error(`profile currently supports --backend chrome or chrome-webgl2 (got "${backendRaw}").`)
+    }
+    resolveChromeBinary()
+    assertFreshWasm(repoRoot)
+    const frames = values.frames !== undefined ? Number(values.frames) : 300
+    const warmup = Number(values.warmup)
+    const intervalUs = Number(values.interval)
+    const captureTrace = values.trace === true
+    const top = Math.max(1, Number(values.top))
+    const head = revision(repoRoot)
+    process.stderr.write(`Profiling ${selected} [${backendRaw}] (${frames} frames, ${intervalUs}us sampling${captureTrace ? ", +trace" : ""}) …\n`)
+    const captured = await captureChromeProfile(repoRoot, {
+      scene: selected!,
+      mode: backendRaw === "chrome-webgl2" ? "webgl2" : "webgpu",
+      warmup,
+      frames,
+      intervalUs,
+      captureTrace,
+      commit: head.commit,
+    })
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+    const defaultProfilePath = join(packageDir, "results", "profiles", `${stamp}-${selected}-${head.commit.slice(0, 8)}.cpuprofile`)
+    const profilePath = values.out ? resolve(values.out) : defaultProfilePath
+    mkdirSync(dirname(profilePath), { recursive: true })
+    const mapPath = profilePath.replace(/(\.cpuprofile|\.json)$/i, "") + ".js.map"
+    if (captured.sourceMapJson) {
+      writeFileSync(mapPath, captured.sourceMapJson)
+    }
+    const savedProfile: ChromeCpuProfile = {
+      ...captured.profile,
+      sunglintMeta: {
+        ...captured.meta,
+        sourceMapPath: captured.sourceMapJson ? relative(dirname(profilePath), mapPath) : undefined,
+      },
+    }
+    writeFileSync(profilePath, JSON.stringify(savedProfile))
+
+    let tracePath: string | undefined
+    let traceAnalysis
+    if (captured.traceEvents) {
+      tracePath = profilePath.replace(/(\.cpuprofile|\.json)$/i, "") + ".trace.json"
+      const traceDoc = { traceEvents: captured.traceEvents }
+      writeFileSync(tracePath, JSON.stringify(traceDoc))
+      traceAnalysis = analyzeChromeTrace(traceDoc)
+    }
+
+    const sourceMap = captured.sourceMapJson
+      ? new SourceMapResolver(JSON.parse(captured.sourceMapJson) as { sources?: string[]; names?: string[]; mappings?: string })
+      : undefined
+    const analysis = analyzeCpuProfile(savedProfile, { sourceMap })
+
+    if (values.json) {
+      console.log(JSON.stringify({ profilePath, mapPath: captured.sourceMapJson ? mapPath : undefined, tracePath, analysis, trace: traceAnalysis }, null, 2))
+    } else {
+      console.log(formatCpuProfileReport(analysis, top))
+      if (traceAnalysis) {
+        console.log("")
+        console.log(formatTraceReport(traceAnalysis))
+      }
+      console.log(`\nSaved ${relative(process.cwd(), profilePath)}`)
+      if (tracePath) console.log(`Saved ${relative(process.cwd(), tracePath)}`)
+    }
+    return
+  }
+
+  const backendRaw = values.backend ?? "metal"
+  if (backendRaw !== "metal" && backendRaw !== "chrome" && backendRaw !== "chrome-webgl2") {
+    throw new Error(`Unknown --backend "${backendRaw}". Use metal, chrome, or chrome-webgl2.`)
+  }
+  const backend: PerfBackend = backendRaw
+  const options: RunOptions = { rounds: Number(values.rounds), frames: Number(values.frames ?? "40"), warmup: Number(values.warmup) }
+  if (!(options.frames > 0 && options.frames <= maxFramesPerRound)) throw new Error(`--frames must be between 1 and ${maxFramesPerRound}.`)
+
+  if (backend === "metal") {
+    if (process.platform !== "darwin") throw new Error("The Metal backend needs macOS. Pass --backend chrome to run in Chrome.")
     assertFreshAddon(repoRoot)
+  } else {
+    resolveChromeBinary()
+    assertFreshWasm(repoRoot)
+  }
+
+  if (command === "run") {
     const names = selectScenes(positionals)
-    const results = names.map(name => { process.stderr.write(`${name} …\n`); return runScene(repoRoot, name, options) })
+    const results: (SceneResult | Failure)[] = []
+    for (const name of names) {
+      process.stderr.write(`${name} …\n`)
+      results.push(await runScene(repoRoot, name, options, backend))
+    }
     printRun(results)
     const head = revision(repoRoot)
-    const path = save({ kind: "run", ...head, machine: machine(), options, results }, values.out, head.commit)
+    const path = save({ kind: "run", backend, ...head, machine: machine(), options, results }, values.out, head.commit)
     console.log(`\nSaved ${relative(process.cwd(), path)}`)
     if (results.some(isFailure)) process.exitCode = 1
     return
@@ -238,24 +433,23 @@ async function main() {
   if (command === "compare") {
     const [ref, ...names] = positionals
     if (!ref) throw new Error("Usage: compare <git ref> [scene...]")
-    assertFreshAddon(repoRoot)
     const selected = selectScenes(names)
     const ownScenes = values["own-scenes"] === true
-    const base = prepareBase(ref, ownScenes)
+    const base = prepareBase(ref, ownScenes, backend)
     const head = revision(repoRoot)
     const repeat = Number(values.repeat)
     const threshold = Number(values.threshold)
-    console.log(`base ${ref} (${base.commit.slice(0, 8)})  vs  head ${head.commit.slice(0, 8)}${head.dirty ? " + uncommitted changes" : ""}${ownScenes ? ", each with its own scenes" : ""}`)
+    console.log(`[${backend}] base ${ref} (${base.commit.slice(0, 8)})  vs  head ${head.commit.slice(0, 8)}${head.dirty ? " + uncommitted changes" : ""}${ownScenes ? ", each with its own scenes" : ""}`)
     const sides = [{ label: "base", root: base.root }, { label: "head", root: repoRoot }] as const
-    const report = compareSides(selected, sides, options, repeat, threshold)
+    const report = await compareSides(selected, sides, options, repeat, threshold, backend)
     const path = save({
-      kind: "compare", base: { ref, commit: base.commit }, head, machine: machine(), options: { ...options, repeat, threshold, ownScenes }, scenes: report,
+      kind: "compare", backend, base: { ref, commit: base.commit }, head, machine: machine(), options: { ...options, repeat, threshold, ownScenes }, scenes: report,
     }, values.out, head.commit)
     console.log(`Saved ${relative(process.cwd(), path)}`)
     return
   }
 
-  throw new Error(`Unknown command "${command}". Use list, run or compare.`)
+  throw new Error(`Unknown command "${command}". Use list, run, compare, profile, analyze, or profile-diff.`)
 }
 
 main().catch(error => {

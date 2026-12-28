@@ -22,6 +22,7 @@ export class KeyedReads {
   readonly factories = new Set<string>()
   readonly merges = new Set<string>()
   readonly variantReaders = new Set<string>()
+  readonly pureConstructors = new Set<string>()
   private readonly bindings = new Map<LexicalScope, Map<string, Binding>>()
   private readonly scopes = new Map<t.Node, LexicalScope>()
   private opaque = false
@@ -55,7 +56,9 @@ export class KeyedReads {
     if (node.type === "JSXElement" || node.type === "JSXExpressionContainer") this.scopes.set(node, scope)
     if (node.type === "CallExpression" && node.callee.type === "Identifier") {
       const name = node.callee.name
-      if ((this.merges.has(name) || this.variantReaders.has(name)) && !scope.isShadowed(name)) this.scopes.set(node, scope)
+      if ((this.merges.has(name) || this.variantReaders.has(name) || this.pureConstructors.has(name)) && !scope.isShadowed(name)) {
+        this.scopes.set(node, scope)
+      }
     }
     if (node.type === "Identifier" && (node.name === "eval" || node.name === "_$selectKey")) this.opaque = true
     if (node.type === "VariableDeclaration" && node.kind === "const" && !node.declare) {
@@ -98,6 +101,13 @@ export class KeyedReads {
     }
     if (expr.type === "ArrayExpression") {
       return expr.elements.every(el => el !== null && el.type !== "SpreadElement" && this.isInertValue(el, scope))
+    }
+    if (expr.type === "UnaryExpression" && expr.operator === "void") {
+      return this.isInertValue(expr.argument, scope)
+    }
+    if (expr.type === "CallExpression" && expr.callee.type === "Identifier" &&
+        this.pureConstructors.has(expr.callee.name) && this.scopes.has(expr)) {
+      return expr.arguments.every(arg => arg.type !== "SpreadElement" && this.isInertValue(arg, scope))
     }
     return false
   }
@@ -179,14 +189,22 @@ export class KeyedReads {
           return true
         }
         case "ConditionalExpression": return pure(node.test) && pure(node.consequent) && pure(node.alternate)
-        case "UnaryExpression": return node.operator === "!" ? pure(node.argument) : literal(node)
+        case "UnaryExpression":
+          if (node.operator === "!") return pure(node.argument)
+          if (node.operator === "void") return pure(node.argument)
+          return literal(node)
         case "LogicalExpression": return pure(node.left) && pure(node.right)
         case "ObjectExpression": return spread && node.properties.every(p =>
           p.type === "ObjectProperty" && !p.computed && pure(p.value))
         case "ArrayExpression": return spread && node.elements.every(el => el !== null && pure(el))
         case "ArrowFunctionExpression":
-        case "CallExpression":
           return spread && this.isVariantSwitch(node, pure)
+        case "CallExpression":
+          return spread && (
+            this.isVariantSwitch(node, pure) ||
+            (node.callee.type === "Identifier" && this.pureConstructors.has(node.callee.name) && this.scopes.has(node) &&
+              node.arguments.every(arg => arg.type !== "SpreadElement" && pure(arg)))
+          )
         case "Identifier":
           return rootScope !== undefined && (
             this.lookup(rootScope, node.name) === "inert" ||

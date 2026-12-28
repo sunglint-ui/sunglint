@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { copyBundleFiles, desktopBuildOptions, prepareDesktopBundle } from "../src/desktop-bundle.mjs"
+import { compileHost } from "../src/bun-host.mjs"
 import { linkDesktopHost } from "../src/desktop-link.mjs"
 
 function fixture() {
@@ -85,6 +86,47 @@ for (const bundler of ["vite", "bun"]) {
     } finally { dispose() }
   })
 }
+
+// Bun checks the types of TypeScript that it compiles to machine code, and gives each module an address inside the
+// executable. So the application must reach it as linked JavaScript, whose modules are in the application folder.
+test.skipIf(Bun.semver.order(Bun.version, "1.5.0") < 0)("--aot takes any TSX that the default build takes, and keeps the addresses of the application", async () => {
+  const { project, root, write, dispose } = fixture()
+  try {
+    const scope = join(root, "node_modules", "@sunglint")
+    mkdirSync(scope, { recursive: true })
+    for (const name of ["native", "ui", "tailwind"]) symlinkSync(join(import.meta.dir, "../..", name), join(scope, name), "junction")
+    write("src/main.tsx", `
+      export default { web: () => import("./absent-web"), desktop: () => import("./desktop") }
+    `)
+    write("src/desktop.tsx", `
+      import { Row, createSignal } from "@sunglint/ui"
+      import badge from "./badge.txt?url&no-inline"
+      const [open] = createSignal(false)
+      const notChecked: number = "text"
+      export const View = props => <Row grow={1} class={["p-2", open() && "hover:bg-s2"]} onKeyDown={event => { if (event.key === "Enter") props.onOpen?.() }} />
+      export default { badge, notChecked, module: import.meta.url, data: new URL("data/list.json", import.meta.url).href }
+    `)
+    write("src/badge.txt", "aot-asset")
+    const app = { ...project, native: join(import.meta.dir, "../../native") }
+    const scratch = join(root, "scratch")
+    mkdirSync(scratch)
+    const bundle = await prepareDesktopBundle(app, join(scratch, "application"), desktopBuildOptions({ aot: true }), join(root, "unused"))
+    const source = await linkDesktopHost(app, bundle, `
+      globalThis.__sunglintAppUrl = "file:///app/main.js"
+      const { default: applications } = await import(${JSON.stringify(bundle.entry)})
+      console.log(JSON.stringify((await applications.desktop()).default))
+    `)
+    const platform = { darwin: "macos", win32: "windows", linux: "linux" }[process.platform]
+    const host = await compileHost({ source, platform, arch: process.arch, aot: true }, scratch,
+      (command, args, options) => execFileSync(command, args, { ...options, stdio: "ignore" }))
+    const badge = bundle.files.find(name => basename(name).startsWith("badge-"))
+    expect(readFileSync(join(bundle.root, badge), "utf8")).toBe("aot-asset")
+    const result = JSON.parse(execFileSync(host, { cwd: scratch, encoding: "utf8" }))
+    expect(result).toMatchObject({ badge: `file:///app/${badge.replaceAll("\\", "/")}`, notChecked: "text" })
+    for (const url of [result.module, result.data]) expect(url).toStartWith("file:///app/")
+    expect(result.data).toEndWith("/data/list.json")
+  } finally { dispose() }
+}, 60000)
 
 test("prebuilt inputs preserve their directory and skip source compilation and native output", async () => {
   const { project, root, write, dispose } = fixture()

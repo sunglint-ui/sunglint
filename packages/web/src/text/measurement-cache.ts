@@ -26,7 +26,7 @@ export class MeasurementCache {
 
   constructor(
     private readonly contextFor: ContextFor, private readonly locale?: () => string,
-    private readonly batches?: MeasurementBatches,
+    private readonly batches?: MeasurementBatches, private readonly resolveFont?: (font: string) => string,
   ) {}
 
   clear(): void {
@@ -46,13 +46,12 @@ export class MeasurementCache {
   }
 
   readonly measure: ParagraphMeasure = (font, text, direction = "ltr") => {
-    const context = this.contextFor(font, direction)
-    const resolved = context.font
-    if (resolved.length + text.length > maxCachedTextLength) return context.measureText(text)
+    const resolved = this.resolveFont ? this.resolveFont(font) : this.contextFor(font, direction).font
+    if (resolved.length + text.length > maxCachedTextLength) return this.contextFor(font, direction).measureText(text)
     const key = face(this.locale?.() ?? "", resolved, direction === "rtl") + text
     const cached = this.entries.get(key) ?? this.pending?.get(key)
     if (cached) return cached
-    const metrics = (this.predictions.size ? this.lookup(key) : undefined) ?? context.measureText(text)
+    const metrics = (this.predictions.size ? this.lookup(key) : undefined) ?? this.contextFor(font, direction).measureText(text)
     const target = this.pending ?? this.entries
     target.set(key, metrics)
     return metrics

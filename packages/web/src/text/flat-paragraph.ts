@@ -2268,7 +2268,7 @@ export class PureParagraphLayout implements ParagraphCache {
     return this.doc.widthAtMost(limit)
   }
 
-  readonly wrap = (width: number, props: ParagraphSpecProps): boolean => {
+  wrap(width: number, props: ParagraphSpecProps): boolean {
     const { maxLines = Infinity, overflow = "clip" } = props
     const lineHeight = dimension(props.lineHeight ?? 20)
     if (sameParagraphWrap(this.wrapped, width, lineHeight, maxLines, overflow)) return false

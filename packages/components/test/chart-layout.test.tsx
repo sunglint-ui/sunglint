@@ -4,14 +4,34 @@ import { Col, Rect, ScrollView, Text, createSignal, rawColor, type Bounds } from
 import { FineTree } from "@sunglint/ui/host"
 import { render } from "../../testing/src/index"
 import {
-  ChartBrush, ChartCrosshair, ChartDataLayout, ChartGrid, ChartLegend, ChartMarker,
-  ChartReferenceArea, ChartReferenceLine, ChartRoot, ChartSeriesLayer, ChartSubplot,
-  ChartTooltip, ChartXAxis, ChartYAxis,
-  createChartBandScale, createChartLinearScale, createChartLogScale, createChartTimeScale,
+  ChartBarSeries,
+  ChartBrush,
+  ChartCrosshair,
+  ChartDataLayout,
+  ChartGrid,
+  ChartLegend,
+  ChartMarker,
+  ChartReferenceArea,
+  ChartReferenceLine,
+  ChartRoot,
+  ChartSeriesLayer,
+  ChartSubplot,
+  ChartTooltip,
+  ChartXAxis,
+  ChartYAxis,
+  createChartBandScale,
+  createChartLinearScale,
+  createChartLogScale,
+  createChartTimeScale,
   projectDataRegion,
-  type ChartDomain, type ChartHoverState, type ChartPointAnchor, type ChartSeries,
+  useChartSubplot,
+  type ChartDomain,
+  type ChartHoverState,
+  type ChartPointAnchor,
+  type ChartSeries,
   type SubplotFrameLayoutResult,
 } from "../src/index"
+import { projectChartInputsForScale } from "../src/chart/scale"
 
 describe("ChartScale algebra & ticks", () => {
   test("linear, time, log, and band scales invert accurately across ascending and inverted ranges", () => {
@@ -543,5 +563,169 @@ describe("Multi-subplot ChartRoot & interactive data regions", () => {
     const plotProps = plotRect.spec.props as Record<string, any>
     expect(plotProps.style.radius).toBe(12)
     expect(plotProps.style.border).toEqual({ width: 1, color: "accent/50" })
+  })
+
+  test("P0 (CH-1): projectChartInputsForScale aligns band X and log Y projections identically to ChartScale", () => {
+    // 50 randomized band X scales: linear projection on projected xDomain equals bandScale.toRange to < 1e-9 px.
+    let seed = 0x12345678
+    const rng = () => {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+    for (let trial = 0; trial < 50; trial++) {
+      const n = 2 + Math.floor(rng() * 12)
+      const cats = Array.from({ length: n }, (_, i) => `C${i}`)
+      const pInner = rng() * 0.6
+      const pOuter = rng() * 0.5
+      const plotW = 120 + rng() * 600
+      const x = Float64Array.from({ length: n }, (_, i) => i)
+      const y = Float64Array.from({ length: n }, () => 10 + rng() * 90)
+      const series: ChartSeries[] = [{ kind: "line", id: "l", y, color: rawColor("#38bdf8") }]
+      const xScale = { kind: "band" as const, categories: cats, paddingInner: pInner, paddingOuter: pOuter }
+      const proj = projectChartInputsForScale(x, series, [0, n], [0, 100], xScale, { kind: "linear" })
+
+      const bandScale = createChartBandScale(cats, [0, plotW], pInner, pOuter, [0, n])
+      const linearProj = createChartLinearScale(proj.xDomain!, [0, plotW])
+      for (let i = 0; i < n; i++) {
+        expect(Math.abs(linearProj.toRange(proj.x[i]!) - bandScale.toRange(i))).toBeLessThan(1e-9)
+      }
+    }
+
+    // 50 randomized log Y scales (base 10 & base 2): projected Y maps identically to createChartLogScale, and <=0 becomes NaN gap.
+    for (let trial = 0; trial < 50; trial++) {
+      const base = trial % 2 === 0 ? 10 : 2
+      const plotH = 120 + rng() * 400
+      const d0 = 0.1 + rng() * 5
+      const d1 = d0 * (10 + rng() * 1000)
+      const x = Float64Array.from([0, 1, 2, 3, 4])
+      const y = Float64Array.from([d0, -5, Math.sqrt(d0 * d1), 0, d1])
+      const series: ChartSeries[] = [{ kind: "line", id: "log-l", y, color: rawColor("#10b981") }]
+      const proj = projectChartInputsForScale(x, series, [0, 4], [d0, d1], { kind: "linear" }, { kind: "log", base })
+
+      const logScale = createChartLogScale([d0, d1], [plotH, 0], base)
+      const linearProj = createChartLinearScale(proj.yDomain!, [plotH, 0])
+      const projY = (proj.series[0] as Extract<ChartSeries, { kind: "line" }>).y
+      expect(Number.isNaN(projY[1]!)).toBe(true)
+      expect(Number.isNaN(projY[3]!)).toBe(true)
+      for (const idx of [0, 2, 4]) {
+        expect(Math.abs(linearProj.toRange(projY[idx]!) - logScale.toRange(y[idx]!))).toBeLessThan(1e-9)
+      }
+    }
+  })
+
+  test("P0 (CH-2 & CH-3): independent dual Y-axis domains, band tooltip range, and right-axis mirror fallback", () => {
+    const cats = ["Q1", "Q2", "Q3", "Q4"]
+    const x = Float64Array.from([0, 1, 2, 3])
+    const revenue = Float64Array.from([1000, 2000, 3000, 4000])
+    const margin = Float64Array.from([0.1, 0.25, 0.4, 0.55])
+    const bandLo = Float64Array.from([800, 1700, 2600, 3500])
+    const bandHi = Float64Array.from([1200, 2300, 3400, 4500])
+
+    let plotBounds: Bounds | undefined
+    let capturedSub: ReturnType<typeof useChartSubplot> | undefined
+
+    function Probe() {
+      capturedSub = useChartSubplot()
+      return null
+    }
+
+    const view = render(
+      () => (
+        <ChartRoot
+          x={x}
+          xDomain={[0, 4]}
+          xScale={{ kind: "band", categories: cats }}
+          width="100%"
+          height={280}
+        >
+          <ChartLegend />
+          <ChartSubplot id="dual" onLayout={r => { plotBounds = r.plotBounds }}>
+            <ChartGrid horizontal vertical={false} />
+            <ChartYAxis side="left" />
+            <ChartYAxis side="right" format={v => `${Math.round(v * 100)}%`} />
+            <ChartXAxis />
+            <ChartBarSeries
+              yAxis="left"
+              series={[{ id: "rev", label: "Revenue", y: revenue, color: rawColor("#3b82f6") }]}
+            />
+            <ChartSeriesLayer
+              yAxis="left"
+              series={[{ kind: "band", id: "ci", yMin: bandLo, yMax: bandHi, color: rawColor("#3b82f6"), opacity: 0.2 }]}
+              labels={{ ci: "Confidence" }}
+            />
+            <ChartSeriesLayer
+              yAxis="right"
+              series={[{ kind: "line", id: "margin", y: margin, color: rawColor("#f59e0b"), width: 2 }]}
+              labels={{ margin: "Margin" }}
+            />
+            <ChartCrosshair />
+            <ChartTooltip />
+            <Probe />
+          </ChartSubplot>
+        </ChartRoot>
+      ),
+      { size: { width: 640, height: 280 } },
+    )
+
+    try {
+      view.advanceTime(16)
+      expect(plotBounds).toBeDefined()
+      expect(capturedSub).toBeDefined()
+      expect(capturedSub!.hasRightYAxis()).toBe(true)
+      // Left axis spans revenue & confidence band (~[0, 4500]); right axis stays strictly isolated around margin [0.1, 0.55].
+      expect(capturedSub!.yDomain()[1]).toBeGreaterThanOrEqual(4000)
+      expect(capturedSub!.rightYDomain()[0]).toBeGreaterThan(0)
+      expect(capturedSub!.rightYDomain()[0]).toBeLessThanOrEqual(0.1)
+      expect(capturedSub!.rightYDomain()[1]).toBeGreaterThanOrEqual(0.55)
+      expect(capturedSub!.rightYDomain()[1]).toBeLessThan(1)
+
+      // Hover over Q2 (band center index 1) and verify Tooltip displays bar, band range, AND right-axis line!
+      const band = createChartBandScale(cats, [0, plotBounds!.width], 0.2, 0.1, [0, 4])
+      const hoverX = plotBounds!.x + band.toRange(1)
+      const hoverY = plotBounds!.y + plotBounds!.height * 0.5
+      view.hover({ x: hoverX, y: hoverY })
+      view.advanceTime(16)
+
+      const snap = view.snapshot()
+      expect(snap.some(n => n.label === "Q2")).toBe(true)
+      expect(snap.some(n => n.label === "Revenue")).toBe(true)
+      expect(snap.some(n => n.label === "Confidence")).toBe(true)
+      expect(snap.some(n => n.label === "1700.00 – 2300.00")).toBe(true)
+      expect(snap.some(n => n.label === "Margin")).toBe(true)
+      expect(snap.some(n => n.label === "0.25")).toBe(true)
+    } finally {
+      view.unmount()
+    }
+
+    // Verify backward compat: a subplot with NO right-axis series mirrors left yDomain on <ChartYAxis side="right" />.
+    let mirroredLeft: ChartDomain | undefined
+    let mirroredRight: ChartDomain | undefined
+    let mirroredHasRight = true
+    function MirrorProbe() {
+      const sub = useChartSubplot()
+      mirroredLeft = sub.yDomain()
+      mirroredRight = sub.rightYDomain()
+      mirroredHasRight = sub.hasRightYAxis()
+      return null
+    }
+    const mirrorView = render(
+      () => (
+        <ChartRoot x={x} xDomain={[0, 3]} width="100%" height={200}>
+          <ChartSubplot id="single" yDomain={[10, 90]}>
+            <ChartYAxis side="right" />
+            <MirrorProbe />
+          </ChartSubplot>
+        </ChartRoot>
+      ),
+      { size: { width: 400, height: 200 } },
+    )
+    try {
+      mirrorView.advanceTime(16)
+      expect(mirroredHasRight).toBe(false)
+      expect(mirroredLeft).toEqual([10, 90])
+      expect(mirroredRight).toEqual([10, 90])
+    } finally {
+      mirrorView.unmount()
+    }
   })
 })

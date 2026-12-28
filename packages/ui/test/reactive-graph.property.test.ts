@@ -9,7 +9,7 @@ import {
 } from "../src"
 import { selectKey } from "../src/compiler-runtime"
 import { EffectQueue } from "../src/runtime/effects"
-import { createTreeRoot, Observation } from "../src/runtime/reactive"
+import { createKeyedProjection, createTreeRoot, Observation } from "../src/runtime/reactive"
 import { random } from "./harness"
 
 function check(seed: number): void {
@@ -498,4 +498,44 @@ test("subscribers run once in registration order as sources gain and lose reader
     }
     for (const observation of observers) observation.clear()
   }
+})
+
+test("the cost of a memo change grows linearly with its readers", () => {
+  // 4000 readers take less than a millisecond, and took seven seconds when each visited reader searched all others.
+  createRoot(dispose => {
+    const [source, setSource] = createSignal(0)
+    const memo = createMemo(() => source() * 2)
+    let sum = 0
+    for (let i = 0; i < 4000; i++) createRenderEffect(() => { sum += memo() })
+    const start = performance.now()
+    setSource(1)
+    expect(performance.now() - start).toBeLessThan(1000)
+    expect(sum).toBe(8000)
+    dispose()
+  })
+})
+
+test("a projection keeps its subscription apart from its scope", () => {
+  const derive: Record<string, (scope: { get(): { x: string } }, get: () => { x: string }) => { get(): { x: string } }> = {
+    spread: (scope, get) => ({ ...scope, get }),
+    assign: (scope, get) => Object.assign({}, scope, { get }),
+    inherit: (scope, get) => Object.create(scope, { get: { value: get } }),
+  }
+  for (const [name, copy] of Object.entries(derive)) for (const frozen of [false, true]) createRoot(dispose => {
+    const read = createKeyedProjection((scope: { get(): { x: string } }) => scope.get(), (value, key: "x") => value[key])
+    const [first, setFirst] = createSignal({ x: "a" })
+    const [second, setSecond] = createSignal({ x: "b" })
+    const scope = { get: first }
+    const seen: string[] = []
+    createRenderEffect(() => { seen[0] = read(scope, "x") })
+    expect(Reflect.ownKeys(scope), name).toEqual(["get"])
+    if (frozen) Object.freeze(scope)
+    const other = copy(scope, second)
+    createRenderEffect(() => { seen[1] = read(other, "x") })
+    expect(seen, name).toEqual(["a", "b"])
+    setFirst({ x: "c" })
+    setSecond({ x: "d" })
+    expect(seen, name).toEqual(["c", "d"])
+    dispose()
+  })
 })

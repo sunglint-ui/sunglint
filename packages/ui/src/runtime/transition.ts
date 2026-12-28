@@ -105,7 +105,10 @@ export function resolveLayoutTransition(
   return { animation, size: mode !== "position", handoffOnly: scope === "handoff" }
 }
 
-const identity = { ...transformIdentity, opacity: 1, heightFactor: 1 } as const
+const identity = {
+  translateX: 0, translateY: 0, scale: 1, scaleX: 1, scaleY: 1, rotation: 0,
+  rotateX: 0, rotateY: 0, perspective: 0, opacity: 1, heightFactor: 1,
+} as const
 const DEFAULT_PERSPECTIVE = 900
 const properties = Object.keys(identity) as (keyof TransitionValues)[]
 const immediate: AnimationOptions = { durationMs: 0 }
