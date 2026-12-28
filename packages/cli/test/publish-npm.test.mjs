@@ -62,19 +62,23 @@ test("GS-11: a release needs a CI run of main that passed, and waits for one tha
   }
 })
 
-test("GS-11: macOS addons are used again only from our own main and only for the same sources", () => {
+// Counterexample: a release run uploads the addons again under the same names, one processor at a time. A rehearsal on main found its own.
+test("GS-11: macOS addons are used again only from CI on our own main and only for the same sources", async () => {
   const content = { HEAD: "new", same: "new", old: "old" }
   const artifacts = []
-  for (const expired of [false, true]) for (const head_branch of ["main", "other"]) for (const head_repository_id of [1, 2]) for (const head_sha of ["same", "old", "unknown"]) {
+  const workflows = new Map()
+  for (const expired of [false, true]) for (const head_branch of ["main", "other"]) for (const head_repository_id of [1, 2]) for (const head_sha of ["same", "old", "unknown"]) for (const workflow of ["ci.yml", "release-native.yml"]) {
     const id = artifacts.length + 1
+    workflows.set(id * 10, `.github/workflows/${workflow}`)
     artifacts.push({ id, expired, workflow_run: { id: id * 10, repository_id: 1, head_repository_id, head_branch, head_sha } })
   }
-  const usable = ({ expired, workflow_run: run }) => !expired && run.head_branch === "main" && run.head_repository_id === 1 && run.head_sha === "same"
+  const usable = ({ expired, workflow_run: run }) => !expired && run.head_branch === "main" && run.head_repository_id === 1 && run.head_sha === "same" && workflows.get(run.id).endsWith("/ci.yml")
+  const find = found => reusableRun(found, "HEAD", sha => content[sha], async id => workflows.get(id))
   for (const a of artifacts) for (const b of artifacts) {
     const expected = [a, b].filter(usable).map(artifact => artifact.workflow_run.id)
-    expect(reusableRun([a, b], "HEAD", sha => content[sha])).toBe(expected.length ? Math.max(...expected) : undefined)
+    expect(await find([a, b])).toBe(expected.length ? Math.max(...expected) : undefined)
   }
-  expect(reusableRun([], "HEAD", sha => content[sha])).toBeUndefined()
+  expect(await find([])).toBeUndefined()
 })
 
 test("GS-11: a change of any crate or shader in the macOS addons asks for new ones", () => {

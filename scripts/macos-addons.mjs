@@ -8,6 +8,9 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 
+/** Builds the addons. A release uploads them again under the same names, one processor at a time, so its own files do not count. */
+const builder = ".github/workflows/ci.yml"
+
 /** Everything that decides what the addons contain, and the CLI, which packages the macOS app around them. */
 export const inputs = [
   "Cargo.toml", "Cargo.lock", ".cargo",
@@ -29,23 +32,29 @@ function sourcesAt(commit) {
 /**
  * @param artifacts the `native-darwin-arm64` artifacts, as GitHub lists them
  * @param sources the content of the inputs at a commit
- * @returns the id of the newest run of our own main that has addons for `commit`
+ * @param workflowOf the path of the workflow that a run belongs to, by the run's id
+ * @returns the id of the newest CI run of our own main that has addons for `commit`
  */
-export function reusableRun(artifacts, commit, sources) {
+export async function reusableRun(artifacts, commit, sources, workflowOf) {
   const wanted = sources(commit)
-  return artifacts
+  const candidates = artifacts
     .filter(({ expired, workflow_run: run }) => !expired && run.head_branch === "main" && run.head_repository_id === run.repository_id)
     .toSorted((a, b) => b.id - a.id)
-    .find(({ workflow_run: run }) => sources(run.head_sha) === wanted)?.workflow_run.id
+    .filter(({ workflow_run: run }) => sources(run.head_sha) === wanted)
+  for (const { workflow_run: run } of candidates) if (await workflowOf(run.id) === builder) return run.id
 }
 
 async function main() {
   const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repository, GITHUB_TOKEN: token, GITHUB_OUTPUT: output } = process.env
-  const response = await fetch(`${api}/repos/${repository}/actions/artifacts?name=native-darwin-arm64&per_page=100`, {
-    headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}` },
-  })
-  if (!response.ok) throw new Error(`GitHub answered ${response.status}.`)
-  const run = reusableRun((await response.json()).artifacts, "HEAD", sourcesAt)
+  const actions = async path => {
+    const response = await fetch(`${api}/repos/${repository}/actions/${path}`, {
+      headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}` },
+    })
+    if (!response.ok) throw new Error(`GitHub answered ${response.status}.`)
+    return response.json()
+  }
+  const { artifacts } = await actions("artifacts?name=native-darwin-arm64&per_page=100")
+  const run = await reusableRun(artifacts, "HEAD", sourcesAt, async id => (await actions(`runs/${id}`)).path)
   console.log(run ? `Run ${run} has the macOS addons of this commit.` : "The macOS addons of this commit are not built yet.")
   if (output) appendFileSync(output, `run=${run ?? ""}\n`)
   if (!run && process.argv.includes("--required")) throw new Error("Run CI on main first.")
