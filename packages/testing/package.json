@@ -1,6 +1,6 @@
 {
   "name": "@sunglint/testing",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "description": "Fast headless scene testing with semantic accessibility queries and virtual clock for Sunglint.",
   "license": "MIT",

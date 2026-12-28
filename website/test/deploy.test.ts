@@ -57,6 +57,18 @@ test("GS-6: the site calls itself what GitHub Pages serves", () => {
   expect(read("../packages/cli/src/init.mjs")).toContain(`[Sunglint](${SITE_URL}/)`)
 })
 
+// Counterexample: the documented page imported a package name, which no browser resolves, and the hosted script drew nothing until it was called.
+test("GC-10: the documented page runs from one hosted script, which registers its element", () => {
+  const read = (path: string) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8")
+  const tag = `<script type="module" src="${SITE_URL}/sdk/sunglint-live.js"></script>`
+  const page = read("../docs/app-host/_examples/web-sunglint-live-embed.html")
+  expect(page).toStartWith(tag)
+  expect(page.slice(0, page.indexOf("<sunglint-live"))).not.toContain("import ")
+  expect(read("public/llms.txt")).toContain(tag)
+  expect(read("scripts/build-sdk.ts")).toContain('"sunglint-live": resolve(websiteRoot, "src/live-sdk.ts")')
+  expect(read("src/live-sdk.ts")).toMatch(/^registerSunglintLiveElement\(\)$/m)
+})
+
 test("GS-6: landing page loads showcase via BASE bootstrap so /sunglint without trailing slash works", () => {
   const indexAstro = readFileSync(fileURLToPath(new URL("../src/pages/index.astro", import.meta.url)), "utf8")
   expect(indexAstro).not.toMatch(/import\(\s*["']\.\/sdk\//)

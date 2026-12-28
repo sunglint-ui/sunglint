@@ -47,11 +47,23 @@ When embedding multiple independent Sunglint canvases inside a Markdown page, da
 
 ## `<sunglint-live>` & Generative UI (`@sunglint/live`)
 
-`@sunglint/live/web` registers a standalone `<sunglint-live>` Custom Element that compiles TSX and Tailwind `class` utilities synchronously in the browser and renders them onto a shared WebGPU / WebGL 2 canvas:
+`<sunglint-live>` is a Custom Element that compiles TSX and Tailwind `class` utilities synchronously in the browser and renders them onto a shared WebGPU / WebGL 2 canvas.
 
 Browsers without WebGPU get WebGL 2: the element loads the built-in programs itself. Set its `webgl2` property to supply your own.
 
+### One Script, No Build
+
+Save this as an `.html` file and open it. It needs no npm and no bundler, and the script registers the element by itself:
+
 [Standalone <sunglint-live> HTML Embed](./_examples/web-sunglint-live-embed.html "example")
+
+The address always serves the newest version. To pin a version, or to run without a network, install `@sunglint/live` and bundle it with your page. The package leaves registration to you:
+
+```ts
+import { registerSunglintLiveElement } from "@sunglint/live/web"
+
+registerSunglintLiveElement()
+```
 
 ### Capability Profiles (`generative` vs `docs`)
 
@@ -91,7 +103,7 @@ Line 4, error: Sunglint has no <div> element.
 />
 ```
 
-`<sunglint-live>` sends the same reports as the `detail` of its `sunglint-error` and `sunglint-warning` events. Errors that happen while the code runs carry a message but no line number.
+`<sunglint-live>` sends the same reports as the `detail` of its `sunglint-error` and `sunglint-warning` events. It shows errors in place of the view and prints warnings to the browser console. Call `event.preventDefault()` on a warning to keep it out of the console. Errors that happen while the code runs carry a message but no line number.
 
 ## API Reference
 

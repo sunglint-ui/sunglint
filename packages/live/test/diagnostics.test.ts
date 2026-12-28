@@ -30,6 +30,9 @@ describe("what models get wrong is named, located and corrected", () => {
     ["an unknown variant", "variant=", `import { Button } from "@sunglint/components"\nexport default () => <Button variant="primary">Go</Button>`, `variant on <Button> cannot be "primary".`, `Accepted: "default"`],
     ["a CSS length", "gap=", `import { Col } from "@sunglint/ui"\nexport default () => <Col gap="8px" />`, "gap on <Col> does not take a string.", "Write gap={…}."],
     ["CSS style keys", "backgroundColor", `import { Col } from "@sunglint/ui"\nexport default () => <Col style={{ backgroundColor: "red" }} />`, "The style of <Col> has no key backgroundColor, so it is ignored.", "Use a Tailwind class"],
+    ["CSS transform keys", "x:", `import { Col } from "@sunglint/ui"\nexport default () => <Col transform={{ x: 4, scale: 2 }} />`, "The transform of <Col> has no key x, so it is ignored.", "translateX"],
+    ["transform keys behind a function", "x:", `import { Col } from "@sunglint/ui"\nexport default () => <Col transform={() => ({ x: 4 })} />`, "The transform of <Col> has no key x, so it is ignored.", "translateX"],
+    ["a CSS transform", "transform=", `import { Col } from "@sunglint/ui"\nexport default () => <Col transform="scale" />`, "transform on <Col> does not take a string.", "Write transform={…}."],
     ["text in a container", "Hello", `import { Col } from "@sunglint/ui"\nexport default () => <Col>Hello</Col>`, "<Col> does not draw text children, so this text is lost.", "Wrap it: <Text"],
     ["an assignment to shared state", "ui.Text =", `import * as ui from "@sunglint/ui"\nui.Text = 1\nexport default () => null`, "ui is shared with the host and cannot be changed.", "Copy it"],
   ])("%s", (_name, at, source, message, hint) => {

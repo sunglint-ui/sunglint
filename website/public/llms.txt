@@ -72,7 +72,7 @@ Important notes:
 - [App & Host](app-host/index.md): `RouteView`, `TitleBar`, safe areas, locale, storage, clipboard, and low-level `ViewHost` connections.
 - [Shortcuts](app-host/shortcuts.md): App-level keyboard `Shortcut` and `ShortcutContext` dispatch (`<Shortcuts>`, `createShortcuts()`).
 - [Desktop (@sunglint/native)](app-host/desktop.md): Multi-window macOS (Metal) & Windows (D3D12/Vulkan) apps, `<Window>`, `<TrayWindow>`, menus, and lifecycle hooks.
-- [Web & Live Embeds](app-host/web.md): `mount()`, `mountWidget()`, and runtime-compiled `<sunglint-live>` embeds.
+- [Web & Live Embeds](app-host/web.md): `mount()`, `mountWidget()`, and runtime-compiled `<sunglint-live>` embeds. In plain HTML, without npm or a bundler: `<script type="module" src="https://sunglint-ui.github.io/sunglint/sdk/sunglint-live.js"></script>`, then TSX in `<sunglint-live><script type="text/tsx">…</script></sunglint-live>`.
 - [Distribute](distribute/index.md): `sunglint build` for Web, macOS, Windows, and Linux, code signing for release, and Ed25519 auto-updates.
 
 ## Examples

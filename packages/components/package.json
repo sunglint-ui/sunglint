@@ -1,6 +1,6 @@
 {
   "name": "@sunglint/components",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "description": "39 accessible, desktop-grade GPU UI components for Sunglint styled with @sunglint/tailwind.",
   "license": "MIT",

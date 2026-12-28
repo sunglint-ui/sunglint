@@ -59,7 +59,7 @@ await build({
     lib: {
       entry: {
         "sunglint-design": resolve(websiteRoot, "src/design-shell.ts"),
-        "sunglint-live": resolve(liveRoot, "src/web.ts"),
+        "sunglint-live": resolve(websiteRoot, "src/live-sdk.ts"),
         "sunglint-tailwind": resolve(repoRoot, "packages/tailwind/src/browser.ts"),
         "desktop-showcase": resolve(websiteRoot, "src/desktop-showcase.ts"),
       },

@@ -4,7 +4,7 @@ import { darkTheme, lightTheme } from "@sunglint/tailwind"
 import { parseMarkdown, type MarkdownDocument } from "./markdown-parser.ts"
 import { mountWidget, type AutoHeightOptions, type WidgetOptions } from "@sunglint/web/embed"
 import type { MountedView, WebGL2Shaders } from "@sunglint/web"
-import { createLiveReport, errorMessage, type LiveReport } from "./report.ts"
+import { announceWarning, createLiveReport, errorMessage, type LiveReport } from "./report.ts"
 import { LiveView } from "./live-view.tsx"
 import { parseLiveFenceMeta, type LiveProfile, type LiveRegistry } from "./profiles.ts"
 
@@ -431,7 +431,7 @@ export class SunglintLiveElement extends BaseElement {
             self.dispatchEvent(new CustomEvent("sunglint-error", { detail: report, bubbles: true }))
           },
           onWarning: (report: LiveReport) => {
-            self.dispatchEvent(new CustomEvent("sunglint-warning", { detail: report, bubbles: true }))
+            announceWarning(self, report)
           },
         } as never) as Child,
         {

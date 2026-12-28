@@ -78,6 +78,16 @@ function oneOf(values: readonly string[]): string {
   return values.length > 12 ? `${values.slice(0, 12).map(v => `"${v}"`).join(", ")}, …` : values.map(v => `"${v}"`).join(", ")
 }
 
+/** Props that take an object, so the table lists its keys instead of accepted strings. */
+const objectProps: ReadonlySet<string> = new Set(["style", "transform"])
+
+/** The object literal an attribute is given, directly or as the result of `() => ({ … })`. */
+function literalObject(value: t.JSXAttribute["value"]): t.ObjectExpression | undefined {
+  let node: t.Node | undefined = value?.type === "JSXExpressionContainer" ? value.expression : undefined
+  if (node?.type === "ArrowFunctionExpression") node = node.body
+  return node?.type === "ObjectExpression" ? node : undefined
+}
+
 /** A literal string an expression is certain to produce. */
 function literalString(node: t.Node | null | undefined): string | undefined {
   if (node?.type === "StringLiteral") return node.value
@@ -220,26 +230,25 @@ export function checkSnippet(ast: t.File, options: SnippetCheckOptions): LiveDia
     if (name === "children") return
     const accepted = props.get(name)
     if (!accepted) return
-    if (name === "style") {
-      const object = attribute.value?.type === "JSXExpressionContainer" ? attribute.value.expression : undefined
-      if (object?.type !== "ObjectExpression") return
-      for (const property of object.properties) {
+    const value = literalString(attribute.value)
+    const takesObject = objectProps.has(name)
+    if (value !== undefined && (takesObject || accepted.length === 0)) {
+      add(attribute, { stage: "check", severity: "warning", message: `${name} on <${tag}> does not take a string.`, hint: `Write ${name}={…}.` })
+      return
+    }
+    if (takesObject) {
+      for (const property of literalObject(attribute.value)?.properties ?? []) {
         if (property.type !== "ObjectProperty" || property.computed) continue
         const key = property.key.type === "Identifier" ? property.key.name : literalString(property.key)
         if (key === undefined || accepted.includes(key)) continue
         add(property, {
-          stage: "check", severity: "warning", message: `The style of <${tag}> has no key ${key}, so it is ignored.`,
-          hint: `Use a Tailwind class, or one of ${accepted.join(", ")}.`,
+          stage: "check", severity: "warning", message: `The ${name} of <${tag}> has no key ${key}, so it is ignored.`,
+          hint: `Use ${name === "style" ? "a Tailwind class, or " : ""}one of ${accepted.join(", ")}.`,
         })
       }
       return
     }
-    const value = literalString(attribute.value)
     if (value === undefined || accepted.includes(value)) return
-    if (accepted.length === 0) {
-      add(attribute, { stage: "check", severity: "warning", message: `${name} on <${tag}> does not take a string.`, hint: `Write ${name}={…}.` })
-      return
-    }
     const close = nearest(value, accepted)
     add(attribute, {
       stage: "check", severity: "warning", message: `${name} on <${tag}> cannot be "${value}".`,

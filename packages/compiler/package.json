@@ -1,6 +1,6 @@
 {
   "name": "@sunglint/compiler",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "description": "Setup-once TSX and Tailwind compiler for Sunglint (Vite plugin, Bun preload, and browser compiler).",
   "license": "MIT",

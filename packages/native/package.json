@@ -1,6 +1,6 @@
 {
   "name": "@sunglint/native",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "description": "Native macOS (AppKit + Metal), Windows (Win32 + Direct3D 12 / Vulkan) and Linux (Wayland + Vulkan) desktop runtime for Sunglint.",
   "license": "MIT",
@@ -43,12 +43,12 @@
       "./d3d12": { "types": "./lib/d3d12.d.ts", "import": "./lib/d3d12.js" }
     },
     "optionalDependencies": {
-      "@sunglint/native-darwin-arm64": "0.1.0",
-      "@sunglint/native-darwin-x64": "0.1.0",
-      "@sunglint/native-win32-x64": "0.1.0",
-      "@sunglint/native-win32-arm64": "0.1.0",
-      "@sunglint/native-linux-x64": "0.1.0",
-      "@sunglint/native-linux-arm64": "0.1.0"
+      "@sunglint/native-darwin-arm64": "0.1.1",
+      "@sunglint/native-darwin-x64": "0.1.1",
+      "@sunglint/native-win32-x64": "0.1.1",
+      "@sunglint/native-win32-arm64": "0.1.1",
+      "@sunglint/native-linux-x64": "0.1.1",
+      "@sunglint/native-linux-arm64": "0.1.1"
     }
   },
   "scripts": {
